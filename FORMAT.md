@@ -391,9 +391,10 @@ also guards the end.
 - UNVERIFIED: `M` with other values than 0 and 6, the code flag 0x20000 and the future
   flags other than annotations, and the tag `C` of 2.8.10, which its default settings
   never write. The parser reads the first two and stops at the last.
-- UNVERIFIED: how a real onefile program looks. The signs in the source are the
-  resource RCDATA 27 that starts with `KAX` or `KAY` (2.8.10) and the text
-  `NUITKA_ONEFILE_PARENT` (both versions). None of our normal programs has them [W].
+- One real onefile program per version was built, and both are recognized [W]. With 2.8.10
+  the payload is the resource RCDATA 27 and starts with `KAY`. With 4.4.4 there is no such
+  resource, the payload is in `.rdata`; the sign is the text `NUITKA_ONEFILE_PARENT`. None of
+  our normal programs has these signs [W].
 - A changed letter inside a 4.4.4 blob cannot be noticed, because nothing checks it.
 - UNVERIFIED: `e` and `R` in 4.4.4 need a Python version with a builtin `frozendict`, which 3.12
   does not have.
