@@ -121,7 +121,7 @@ def main(projects, folders):
         print(f"{folder.name:38} {report.status} " + " ".join(f"{k} {done[k]}/{total[k]}" for k in KINDS if total[k])
               + f" | likely {likely} shared {sum(shared.values())} wrong {len(wrong)} missing {len(missing)} without code "
               f"{len(report.without_code)}/{len(without_code)} modules {modules} not understood {report.not_understood}"
-              f" | plan {times[1]:.1f}s write {times[2]:.1f}s", flush=True)
+              f" | import+analysis {times[0]:.1f}s plan {times[1]:.1f}s write {times[2]:.1f}s", flush=True)
         for text, items in (("wrong", wrong), ("missing", missing)):
             for item in items[:6]:
                 print(f"   {text}:", item)

@@ -119,9 +119,30 @@ All names are `CONFIRMED`, except the two MinGW64 generators, which are `LIKELY`
 corrected after a first look at the held-out samples: at first both MinGW64 generators and the start
 of the module `tabulate` in `s08_thirdparty` had no name. No sample has a coroutine built with MinGW64.
 
-<!-- httpie -->
+### A larger program
 
-The constants: Ghidra 12.2 with default analysis, Python 3.12. The script got the program without symbols; its
+HTTPie 3.2.4 with its libraries, 235 compiled modules, 18 MB, MSVC. The rules were finished before it
+was built, and it was measured once. `pip`, `setuptools` and the lexers of Pygments were left out to
+shorten the build.
+
+| | function | method | generator | module start | named | wrong | constants |
+|---|---|---|---|---|---|---|---|
+| 2.8.10 | 582/587 | 1,224/1,239 | 145/145 | 235/235 | 99.0 % of 1,971 functions | 0 | 26,791/26,791 |
+| 4.4.4 | 582/587 | 1,225/1,240 | 145/145 | 235/235 | 99.0 % of 1,972 functions | 0 | 24,321/24,321 |
+
+Not named, in each version: 18 functions at 3 merged addresses, and 2 inner functions with the same
+name, for which the compiler joined the two creating calls into one. All names are `CONFIRMED`. 61 names
+belong to functions without code of their own. HTTPie has no coroutine.
+
+Ghidra's analysis took about 4.5 minutes and the script 20 to 36 seconds, with two programs being
+measured at the same time.
+
+HTTPie is in the list of known libraries, so only `__main__` is a `USER_CANDIDATE` there. No rate was
+measured for the module classes.
+
+### Constants
+
+Ghidra 12.2 with default analysis, Python 3.12. The script got the program without symbols; its
 labels were then compared with the table addresses in the PDB (MSVC) or DWARF data (MinGW64) of the
 same build, and the values with Nuitka's own `.const` files.
 
