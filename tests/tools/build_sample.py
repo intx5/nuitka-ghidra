@@ -9,6 +9,10 @@ One Nuitka run produces both sides:
 With MSVC the symbols are only in the PDB, so the finished program is the test
 file. With MinGW64 the keep_linked plugin saves the linker output with symbols and
 strips the program before Nuitka finishes it; code and data must stay identical.
+
+With --plain, MSVC builds exactly as a user would: no symbols and no changed flags.
+There is no symbol file then, and the program is only compared with symbol builds.
+
 The compiled program is never executed.
 """
 
@@ -36,7 +40,7 @@ SAMPLES = TOOLS.parent / "samples"
 MSVC_LINK_FLAGS = "/OPT:REF /OPT:ICF"
 
 
-def nuitka_command(sample: str, compiler: str, work: Path) -> list[str]:
+def nuitka_command(sample: str, compiler: str, work: Path, plain: bool) -> list[str]:
     # Do not add --no-progressbar: with it, every download in 2.8.10 fails with
     # "NoneType takes no arguments".
     return [
@@ -44,7 +48,7 @@ def nuitka_command(sample: str, compiler: str, work: Path) -> list[str]:
         "-m",
         "nuitka",
         "--standalone",
-        "--unstripped",
+        *([] if plain else ["--unstripped"]),
         *(
             ["--msvc=latest"]
             if compiler == "msvc"
@@ -163,12 +167,15 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--sample", required=True)
     parser.add_argument("--compiler", required=True, choices=("msvc", "mingw64"))
+    parser.add_argument("--plain", action="store_true", help="normal user build, MSVC only")
     parser.add_argument("--work", required=True, type=Path)
     parser.add_argument("--out", required=True, type=Path)
     options = parser.parse_args()
 
     if sys.platform != "win32":
         parser.error("the samples are Windows PE files, run this on Windows")
+    if options.plain and options.compiler != "msvc":
+        parser.error("--plain is for MSVC only")
     if not (SAMPLES / f"{options.sample}.py").is_file():
         parser.error(f"unknown sample {options.sample}")
 
@@ -178,16 +185,20 @@ def main() -> int:
     (out / "truth").mkdir()
 
     environment = dict(os.environ)
-    if options.compiler == "msvc":
+    if options.compiler == "msvc" and not options.plain:
         environment["LDFLAGS"] = MSVC_LINK_FLAGS
-    command = nuitka_command(options.sample, options.compiler, work)
+    command = nuitka_command(options.sample, options.compiler, work, options.plain)
     subprocess.run(command, check=True, env=environment, timeout=1500)
 
     build_dir = work / f"{options.sample}.build"
     linked = work / f"{options.sample}.dist" / f"{options.sample}.exe"
     report = scons_report(build_dir)
 
-    same_build = split(options.compiler, linked, work, out, report)
+    if options.plain:
+        shutil.copyfile(linked, out / "test" / linked.name)
+        same_build = {"method": "plain build without symbols", "symbols": None}
+    else:
+        same_build = split(options.compiler, linked, work, out, report)
     c_files = keep_build_inputs(build_dir, out / "truth")
     shutil.copyfile(
         work / "compilation-report.xml", out / "truth" / "compilation-report.xml"
@@ -199,7 +210,7 @@ def main() -> int:
     (blob_file,) = build_dir.rglob("__constant*.bin")
     shutil.copyfile(blob_file, out / "truth" / "build" / blob_file.name)
     names = artifact.body_names(c_files)
-    symbols = (out / "truth" / same_build["symbols"]).read_bytes()
+    symbols = b"" if options.plain else (out / "truth" / same_build["symbols"]).read_bytes()
     leaked = artifact.names_present(names, image)
     if leaked:
         raise artifact.ArtifactError(f"symbols left in the test file: {leaked[:3]}")

@@ -16,6 +16,11 @@ All builds use Python 3.12. No Nuitka code is copied into this repository. For
 - **[S]** read in the Nuitka source of that version.
 - **[L]** also seen in real bytes or generated C code from local builds: 8 samples x
   2 versions, on Linux, Python 3.12.16, GCC.
+- **[V]** decoded values compared with the values that Nuitka itself wrote to its
+  `.const` files, for `s09_tags.py` and for about 490 standard library modules
+  compiled as a normal package, both versions, on Linux: 181,301 constants, no
+  difference.
+- **UNVERIFIED** read in the source only and never met in a build.
 - **[W]** seen in our 20 Windows x86-64 builds, Python 3.12.10: all 8 samples with
   MSVC and 2 samples with MinGW64, each with both versions. Section 7 lists the
   compilers.
@@ -75,7 +80,8 @@ Every constant starts with one tag byte. `varint` is little-endian base 128: sev
 bits per byte, high bit set means more bytes follow.
 
 The "Seen" column says whether the encoding of a known constant was found byte for
-byte in the blobs of both versions, in the local and the Windows builds.
+byte in the blobs of both versions, in the local and the Windows builds. "[V]" means
+that it was seen in the local builds only.
 
 | Tag | Meaning | Data | Seen |
 |---|---|---|---|
@@ -83,12 +89,12 @@ byte in the blobs of both versions, in the local and the Windows builds.
 | `n` `t` `F` | None, True, False | | yes |
 | `T` `L` | tuple, list | varint length, items | yes |
 | `P` | frozenset | varint length, items | yes |
-| `S` | set | varint length, items | no |
+| `S` | set | varint length, items | [V] |
 | `D` | dict | length, all keys, all values | yes |
 | `l` `q` | int >= 0, int < 0 | varint of the absolute value | yes |
 | `g` `G` | large int >= 0, < 0 | varint part count, then 31-bit parts, most significant first, each a varint | yes |
 | `f` | float | 8-byte little-endian double | yes |
-| `Z` | special float | byte: 0 `0.0`, 1 `-0.0`, 2 nan, 3 -nan, 4 inf, 5 -inf | all but 2 |
+| `Z` | special float | byte: 0 `0.0`, 1 `-0.0`, 2 nan, 3 -nan, 4 inf, 5 -inf | yes, 2 only [V] |
 | `j` | complex | two doubles | yes |
 | `J` | complex with a special part | two float constants | yes |
 | `s` | empty str | | yes |
@@ -103,11 +109,11 @@ byte in the blobs of both versions, in the local and the Windows builds.
 | `:` | slice | 3 constants | yes |
 | `;` | range | 3 constants | yes |
 | `O` `E` | builtin, exception type | zero-terminated name | yes |
-| `M` | unnamed builtin type | 1 byte | no |
-| `Q` | Ellipsis, NotImplemented, version info | 1 byte: 0, 1, 2 | no |
-| `A` | generic alias | 2 constants | no |
-| `H` | union type | 1 constant | no |
-| `X` | raw data, the slot points to it | varint size, data | no |
+| `M` | unnamed builtin type | 1 byte, see below | 0 and 6 [V], others UNVERIFIED |
+| `Q` | Ellipsis, NotImplemented, version info | 1 byte: 0, 1, 2 | [V] |
+| `A` | generic alias | 2 constants: origin, arguments | [V] |
+| `H` | union type | 1 constant: tuple of the types | [V] |
+| `X` | raw data, the slot points to it | varint size, data | [V], by SHA-256 of the data |
 | `C` | code object | section 4 | 4.4.4 only |
 | `.` | end of block; anywhere else it is an error | | yes |
 
@@ -121,6 +127,12 @@ Details that are easy to get wrong:
   written out in full.
 - `x in {"r", "w"}` stores a frozenset, not a set [L].
 
+- `M` counts in this order [S]: 0 NoneType, 1 ellipsis, 2 NotImplementedType,
+  3 function, 4 generator, 5 builtin function, 6 code, 7 module, 8 version info,
+  9 GenericAlias, 10 UnionType. Only 0 and 6 were met.
+- A `set` display that is not changed can be stored in another order than in the
+  source, because sets have no order [V].
+
 ### Differences in 4.4.4
 
 | | 2.8.10 | 4.4.4 |
@@ -128,7 +140,7 @@ Details that are easy to get wrong:
 | Empty dict | `D 00` [L] | `U` [L] |
 | Dict with n entries | `D n` [L] | `D n-1` [L] |
 | Dict with only str keys | `D n` [L] | `N n-1` [L] |
-| frozendict, with str keys | not present | `e n`, `R n` (n is not reduced) [S] |
+| frozendict, with str keys | not present | `e n`, `R n` (n is not reduced), UNVERIFIED |
 | Module, class, genexpr code object | not present | `K`, `W`, `Y` [L] |
 
 A 2.8.10 dict read with 4.4.4 rules, or the reverse, goes out of step without an
@@ -324,7 +336,13 @@ is not conclusive, both layouts are tried on the whole blob:
 | Layouts that pass every check | Result |
 |---|---|
 | exactly one | that layout is used |
-| both, or none | stop and report AMBIGUOUS |
+| both, or none | see below |
+
+A damaged file fails both layouts, although most of its blocks are fine. So the blocks
+decide: a block that only one layout can read is a vote for it. If all votes go to one
+layout, it is used, and the damaged blocks are reported. With no votes or with votes
+for both, the result is AMBIGUOUS, and only constants that are equal in both layouts
+are given.
 
 ### When a blob is CONFIRMED
 
@@ -355,9 +373,14 @@ also guards the end.
 
 ## 9. Open points
 
-- Tags without a "yes" in section 3: `S`, `M`, `Q`, `A`, `H`, `X`, and `Z` with value
-  2. They were not checked on a known constant yet.
-- `e` and `R` in 4.4.4 need a Python version with a builtin `frozendict`, which 3.12
+- UNVERIFIED: `M` with other values than 0 and 6, the code flag 0x20000 and the future
+  flags other than annotations, and the tag `C` of 2.8.10, which its default settings
+  never write. The parser reads the first two and stops at the last.
+- UNVERIFIED: how a real onefile program looks. The signs in the source are the
+  resource RCDATA 27 that starts with `KAX` or `KAY` (2.8.10) and the text
+  `NUITKA_ONEFILE_PARENT` (both versions). None of our normal programs has them [W].
+- A changed letter inside a 4.4.4 blob cannot be noticed, because nothing checks it.
+- UNVERIFIED: `e` and `R` in 4.4.4 need a Python version with a builtin `frozendict`, which 3.12
   does not have.
 - ClangCL builds and other values of `NUITKA_RESOURCE_MODE`.
 - Only one Python version was used, 3.12.
