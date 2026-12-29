@@ -44,3 +44,21 @@ Values never lose information:
 | bytes, bytearray | `hex` |
 | text that is not valid Unicode | `value` for reading, `utf8_hex` with the exact bytes, `lossy: true` |
 | embedded file or bytecode | `size`, `data_offset` and `sha256`; the data stays in the file |
+
+## Measured
+
+Each decoded value was compared with the value that Nuitka wrote to its own `.const` files,
+which are read without unpickling. Python 3.12, Nuitka 2.8.10 and 4.4.4.
+
+| Builds | Constants | Right |
+|---|---|---|
+| 18 Windows programs used during development (16 with symbols or MinGW64, 2 normal) | 8,579 | all |
+| 4 held-out Windows programs, measured once: `s08_thirdparty`, MinGW64 `s06_nested` | 3,252 | all |
+| `s09_tags` and about 490 standard library modules, local Linux builds in a test PE | 181,301 | all |
+
+`s06_nested` was also a development sample with MSVC, and its blob is the same with MinGW64. So
+the MinGW64 half of the held-out set only tests finding the blob; `s08_thirdparty` tests values.
+
+Damaged files, 124,200 cases with fresh seeds after the last fix: no crash, no lost constants
+without a report. For 4.4, about 9 % of the cases in small programs and 18 % in real ones changed
+a value unnoticed, because that blob has no checksum. For 2.8 this never happened.

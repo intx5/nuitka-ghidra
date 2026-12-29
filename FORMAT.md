@@ -281,8 +281,7 @@ The linker options, the same in all 16 MSVC builds, as stored in the PDB [W]:
 ```
 
 `--unstripped` is meant to add only debug information. The table compares our build
-with a normal one. The normal column comes from the Nuitka source and Microsoft's
-documentation, not from a separate build.
+with a normal one, by the Nuitka source and Microsoft's documentation.
 
 | | Our build | Normal build |
 |---|---|---|
@@ -294,6 +293,17 @@ documentation, not from a separate build.
 
 Without our flags, `/DEBUG` would turn `/OPT:REF` and `/OPT:ICF` off. One difference
 stays: our EXE names its PDB file in the debug directory. The tool must not use that.
+
+Checked with normal builds of `s06_nested`, both versions, without symbols and without
+flags of ours [W]:
+
+- `.text` has the same size and instructions, and the function table is identical.
+  Four `lea` instructions differ, only in their target: an empty runtime table
+  in `.rdata` moved because the PDB entry is gone.
+- `unwrap` and `passthrough` are merged at the same address, 0x3030 in 2.8.10 and
+  0x9dc0 in 4.4.4.
+- `.rdata` is 248 or 256 bytes smaller, the debug directory has only its POGO entry,
+  and the constants blob is identical.
 
 ### Functions with identical code
 
