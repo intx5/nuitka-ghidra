@@ -14,22 +14,25 @@ All builds use Python 3.12. No Nuitka code is copied into this repository. For
 ## How sure each statement is
 
 - **[S]** read in the Nuitka source of that version.
-- **[L]** also seen in real bytes or generated C code from our own local builds:
-  8 samples x 2 versions, on Linux, Python 3.12.16, GCC.
-- **[W]** seen in our Windows x86-64 builds.
+- **[L]** also seen in real bytes or generated C code from local builds: 8 samples x
+  2 versions, on Linux, Python 3.12.16, GCC.
+- **[W]** seen in our 20 Windows x86-64 builds, Python 3.12.10: all 8 samples with
+  MSVC and 2 samples with MinGW64, each with both versions. Section 7 lists the
+  compilers.
 
-**There is no [W] evidence yet.** The Windows builds have not run. The blob is
-written by the same Python code on every platform, but its place in the PE file
-and the machine code around it are Windows-specific and are still [S] only.
+The programs were compiled and read, never executed.
 
 ## 1. Where the blob is
 
 | | 2.8.10 | 4.4.4 |
 |---|---|---|
-| Header | `u32 crc32`, `u32 size`, then blocks [L] | none, starts with the first block [L] |
-| CRC-32 covers | everything after the 8-byte header [L] | not applicable |
-| MSVC and MinGW64 default | resource type `RT_RCDATA` (10), id 3 [S] | COFF object linked into `.rdata`, 16-byte aligned [S] |
+| Header | `u32 crc32`, `u32 size`, then blocks [W] | none, starts with the first block [W] |
+| CRC-32 covers | everything after the 8-byte header [W] | not applicable |
+| Place, MSVC and MinGW64 | resource type `RT_RCDATA` (10), id 3, in `.rsrc` [W] | COFF object linked into `.rdata`, 16-byte aligned [W] |
 | Blob file in the build folder | `__constants.bin` [L] | `blobs/__constant.bin` [L] |
+
+For one sample and version, MSVC and MinGW64 programs hold the same blob, byte for
+byte [W].
 
 The change happened inside the 4.x series. Of the tags that were checked (2.0,
 2.4.8, 2.8.10, 4.0, 4.0.8, 4.1.3, 4.2.2, 4.3.5, 4.4.4), the header and the
@@ -42,7 +45,7 @@ mode with one separate blob per module and no name table
 
 ## 2. Blocks
 
-Both versions use the same block layout [L]:
+Both versions use the same block layout [W]:
 
 ```
 name        zero-terminated UTF-8
@@ -60,19 +63,19 @@ u16 count   number of constants
 | anything else | one compiled module, by its full name |
 
 There is no mark after the last block. The Nuitka loader compares names and jumps
-by `size`; it never checks the end [S]. In all 16 local builds, following the
-sizes ended exactly at the last byte of the blob, and every block ended in `.` [L].
+by `size`; it never checks the end [S]. In all 20 Windows builds, following the
+sizes ended exactly at the last byte of the blob [W].
 
 Module names are not always real modules. With `multiprocessing`, both versions
-add names such as `__parents_main__` and `multiprocessing-postLoad` [L].
+add names such as `__parents_main__` and `multiprocessing-postLoad` [W].
 
 ## 3. Constant tags
 
 Every constant starts with one tag byte. `varint` is little-endian base 128: seven
 bits per byte, high bit set means more bytes follow.
 
-The "Seen" column says whether the encoding was found byte for byte in both local
-builds of a sample whose constant is known.
+The "Seen" column says whether the encoding of a known constant was found byte for
+byte in the blobs of both versions, in the local and the Windows builds.
 
 | Tag | Meaning | Data | Seen |
 |---|---|---|---|
@@ -186,7 +189,7 @@ Each module owns a static table with one pointer per constant, in block order:
 | Declaration | `static PyObject *mod_consts[N]` [L] | `static struct ModuleConstants` with N pointer members [L] |
 | Address of constant i | `table + 8 * i` | `table + 8 * i` |
 
-In every module of all 16 local builds, N equals the `count` field of its block [L].
+In every module of all 20 Windows builds, N equals the `count` field of its block [W].
 
 The table is filled once per module:
 
@@ -194,13 +197,24 @@ The table is filled once per module:
 loadConstantsBlob(tstate, table, "module name")
 ```
 
-The set of names in these calls equals the set of block names in 16 of 16 local
-builds [L]. That gives the link from a block to a table address in a stripped file.
-Shared constants use the name `""`, bytecode uses `".bytecode"`.
+What the stripped Windows programs show [W]:
+
+- `loadConstantsBlob` is a separate function in 20 of 20 builds and is called
+  directly. It was not inlined with either compiler.
+- The name is a constant address in `r8` right before the call, in every call.
+- The set of names in these calls equals the set of block names in 20 of 20 builds.
+  This is check 3 of section 8, done on the program alone.
+- With MSVC, `rdx` holds the address of the module's table for every compiled module.
+  For the name `""` it is the shared table. For `".bytecode"` it can be a register,
+  because that table may be allocated at run time.
+- The same name can be passed by more than one call. `__main__` and `.bytecode` have
+  two each.
 
 ## 6. Function names
 
-Functions are created in `MAKE_FUNCTION_...` helpers [L]:
+Functions are created in `MAKE_FUNCTION_...` helpers in the C code [L]. In the
+MSVC programs, about half of these are inlined into the module body, so only the calls
+to `Nuitka_Function_New` can be relied on [W]:
 
 ```
 Nuitka_Function_New(body, name, qualname, code_object, defaults, kw_defaults,
@@ -208,15 +222,21 @@ Nuitka_Function_New(body, name, qualname, code_object, defaults, kw_defaults,
 ```
 
 4.4.4 adds a twelfth argument, `type_params`. `name` and `qualname` are loaded from
-the module table, so they connect `body` to its Python name.
+the module table, so they connect `body` to its Python name. In the programs these
+are `rcx` = body, `rdx` = name, `r8` = qualname, `r9` = code object [W].
 
-- `qualname` is NULL when it equals `name` [L].
-- `body` is NULL when the function only returns a constant [L]. Such a function has
+MSVC reads each slot by its own address: `mov rdx, [slot]`. GCC may keep the table
+address in a register: `mov rdx, [rsi + 0xd8]` [W]. The second form needs data flow
+analysis to find the slot.
+
+- `qualname` is NULL when it equals `name` [W].
+- `body` is NULL when the function only returns a constant [W]. Such a function has
   **no code of its own in the program**. The helper then calls
   `Nuitka_Function_EnableConstReturn...`, or nothing when the constant is None. The
   name can be listed, but there is no function to rename. `Rectangle.unit_name` in
   `s01_class.py` is an example. Reports show these functions as a separate number.
-  The 80 % naming goal counts only functions that have code at an address.
+  The 80 % naming goal counts only functions that have code at an address. In the 8
+  MSVC samples this is 5 of 139 functions with 2.8.10 and 4 of 139 with 4.4.4.
 - Generators, coroutines and async generators have a second body that holds the
   real code. It is passed to `Nuitka_Generator_New`, `Nuitka_Coroutine_New` or
   `Nuitka_Asyncgen_New`, together with its names.
@@ -230,29 +250,69 @@ The C name spells `$` as `$$36$` in 2.8.10 and as `$` in 4.4.4 [L]:
 
 ## 7. Compiler differences
 
-All of this is [S] or compiler documentation until the Windows builds have run.
-
-| | MSVC | MinGW64 |
+| | MSVC [W] | MinGW64 [W] |
 |---|---|---|
-| Compiler | Visual Studio 2022 on the build machine | GCC 15.1.0 (2.8.10) or 15.2.0 (4.4.4), downloaded by Nuitka |
-| Blob, 2.8.10 | `RT_RCDATA` 3 | `RT_RCDATA` 3 |
-| Blob, 4.4.4 | COFF object, `.rdata` | COFF object, `.rdata` |
+| Compiler, 2.8.10 | cl 19.44.35230, linker 14.44 | GCC 14.2.0, binutils 2.43 |
+| Compiler, 4.4.4 | the same | GCC 15.2.0, binutils 2.46 |
+| Where the compiler comes from | build machine (Visual Studio 2022) | downloaded by Nuitka |
 | Symbols with `--unstripped` | separate PDB file | inside the EXE |
-| Link-time optimization | on by default | to be measured |
-| Identical functions | may share one address (`/OPT:ICF`) | to be measured |
+| Link-time optimization | yes, both versions | yes in 4.4.4, no sign of it in 2.8.10 |
+| Functions with identical code | one shared address | two addresses |
 
-Consequences:
+### MSVC flags
 
-- `createModuleConstants` and `MAKE_FUNCTION_...` may be inlined. The tool must look
-  for the calls, not for these helper functions.
-- With `/OPT:ICF`, two Python functions with the same machine code can have one
-  address. No single name is then right. The tool picks none: it marks the address
-  as SHARED, writes all candidate names in the comment and never uses CONFIRMED
-  there. `Shape.area_label` and `Shape.perimeter_label` test this.
-- `--unstripped` adds `/DEBUG`, which turns `/OPT:REF` and `/OPT:ICF` off. The test
-  builds switch both on again, to stay close to a normal release build.
-- MinGW64 cannot be used with Python 3.13 or later in 4.4.4, so 3.12 is the newest
-  Python version that covers both compilers.
+The linker options, the same in all 16 MSVC builds, as stored in the PDB [W]:
+
+```
+2.8.10  /LTCG /DEBUG /INCREMENTAL:NO /OPT:REF /OPT:ICF
+4.4.4   /LTCG /DEBUG /INCREMENTAL:NO /OPT:REF /OPT:ICF
+```
+
+`--unstripped` is meant to add only debug information. The table compares our build
+with a normal one. The normal column comes from the Nuitka source and Microsoft's
+documentation, not from a separate build.
+
+| | Our build | Normal build |
+|---|---|---|
+| `/OPT:REF`, `/OPT:ICF` | on, we pass them [W] | on, linker default without `/DEBUG` |
+| `/INCREMENTAL:NO` | passed by Nuitka [W] | passed by Nuitka [S] |
+| `/GL` with `/LTCG` | on [W] | on [S] |
+| `/Gy` | on, each function is its own COMDAT [W] | on [S] |
+| `/Z7`, `/DEBUG` | on | off; 4.4.4 passes `/DEBUG:NONE` [S] |
+
+Without our flags, `/DEBUG` would turn `/OPT:REF` and `/OPT:ICF` off. One difference
+stays: our EXE names its PDB file in the debug directory. The tool must not use that.
+
+### Functions with identical code
+
+MSVC gives such functions one address. Seen in both versions [W]:
+
+- `unwrap` and `passthrough` in `s06_nested.py`, which are there to test this
+- `_repr_html_` and `str` in the `tabulate` library
+
+No single name is right for such an address. The tool picks none: it marks the
+address as SHARED, writes all candidate names in the comment and never uses CONFIRMED
+there.
+
+Most functions cannot merge, even with the same source text. `Shape.area_label` and
+`Shape.perimeter_label` have the same size and instructions, but each refers to its
+own code object and frame cache, so the machine code differs [W]. Only functions that
+use no module data can merge.
+
+GCC keeps a separate copy at its own address instead [W].
+
+### Reading the truth from MinGW64 builds
+
+Nuitka edits the resources after linking, and that breaks the symbol table pointer of
+the EXE. Our build saves the linker output first and strips at the point where a
+normal build does. The two files have the same code and data.
+
+Function addresses need DWARF and the symbol table together. In 4.4.4, the symbol
+table lacks many local functions, and DWARF lacks functions that GCC replaced with a
+copy. `tests/tools/truth.py` reads both and fails if they disagree.
+
+MinGW64 cannot be used with Python 3.13 or later in 4.4.4, so 3.12 is the newest
+Python version that covers both compilers [S].
 
 ## 8. Rules for the parser
 
@@ -287,14 +347,17 @@ The core has no disassembler, so it can only check 1 and 2. Point 3 needs the
 Ghidra side. A core result for 4.4.4 therefore starts as LIKELY.
 
 The blob has no stored length in 4.4.4, so its end is where the next bytes no longer
-form a block. Whether padding or other data in `.rdata` can look like a further
-block is an open point.
+form a block. In all 10 builds, the blob is followed by zero bytes up to the next
+multiple of 8, and then directly by unrelated data such as pointers or strings [W].
+Neither is a valid block there: an all-zero start gives a block of size 0, and a block
+has at least 3 bytes. Other data could still look like a block by chance, so check 3
+also guards the end.
 
-## 9. Open points for the Windows builds
+## 9. Open points
 
-- Place of the blob in the PE file for both versions and both compilers.
-- What follows the blob in `.rdata` in 4.4.4.
-- Whether the loader is always a normal call, or is inlined or cloned.
-- How the arguments of `Nuitka_Function_New` appear in optimized code.
-- How many functions `/OPT:ICF` really merges.
-- Tags without a "yes" in section 3.
+- Tags without a "yes" in section 3: `S`, `M`, `Q`, `A`, `H`, `X`, and `Z` with value
+  2. They were not checked on a known constant yet.
+- `e` and `R` in 4.4.4 need a Python version with a builtin `frozendict`, which 3.12
+  does not have.
+- ClangCL builds and other values of `NUITKA_RESOURCE_MODE`.
+- Only one Python version was used, 3.12.
