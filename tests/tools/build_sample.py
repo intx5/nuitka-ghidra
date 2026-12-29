@@ -10,8 +10,11 @@ With MSVC the symbols are only in the PDB, so the finished program is the test
 file. With MinGW64 the keep_linked plugin saves the linker output with symbols and
 strips the program before Nuitka finishes it; code and data must stay identical.
 
-With --plain, MSVC builds exactly as a user would: no symbols and no changed flags.
+With --mode plain, MSVC builds exactly as a user would: no symbols and no changed flags.
 There is no symbol file then, and the program is only compared with symbol builds.
+
+With --mode onefile, the result is one packed program for testing that it is recognized as
+such. It has no truth, only a manifest.
 
 The compiled program is never executed.
 """
@@ -40,15 +43,15 @@ SAMPLES = TOOLS.parent / "samples"
 MSVC_LINK_FLAGS = "/OPT:REF /OPT:ICF"
 
 
-def nuitka_command(sample: str, compiler: str, work: Path, plain: bool) -> list[str]:
+def nuitka_command(sample: str, compiler: str, work: Path, mode: str) -> list[str]:
     # Do not add --no-progressbar: with it, every download in 2.8.10 fails with
     # "NoneType takes no arguments".
     return [
         sys.executable,
         "-m",
         "nuitka",
-        "--standalone",
-        *([] if plain else ["--unstripped"]),
+        "--onefile" if mode == "onefile" else "--standalone",
+        *(["--unstripped"] if mode == "symbols" else []),
         *(
             ["--msvc=latest"]
             if compiler == "msvc"
@@ -163,19 +166,46 @@ def keep_build_inputs(build_dir: Path, truth: Path) -> list[Path]:
     return c_files
 
 
+def file_hashes(out: Path) -> dict[str, str]:
+    return {
+        path.relative_to(out).as_posix(): artifact.sha256(path.read_bytes())
+        for path in sorted(out.rglob("*"))
+        if path.is_file()
+    }
+
+
+def finish_onefile(sample: str, command: list[str], work: Path, out: Path) -> None:
+    shutil.copyfile(work / f"{sample}.exe", out / "test" / f"{sample}.exe")
+    manifest = {
+        "sample": sample,
+        "nuitka": importlib.metadata.version("nuitka"),
+        "python": platform.python_version(),
+        "command": [Path(command[0]).name, *command[1:]],
+        "same_build": {"method": "onefile build without truth", "symbols": None},
+        "files": file_hashes(out),
+    }
+    (out / "manifest.json").write_text(json.dumps(manifest, indent=2), "utf-8")
+    print(json.dumps(manifest, indent=2))
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--sample", required=True)
     parser.add_argument("--compiler", required=True, choices=("msvc", "mingw64"))
-    parser.add_argument("--plain", action="store_true", help="normal user build, MSVC only")
+    parser.add_argument(
+        "--mode",
+        choices=("symbols", "plain", "onefile"),
+        default="symbols",
+        help="symbols: test file and truth; plain, onefile: normal user builds, MSVC only",
+    )
     parser.add_argument("--work", required=True, type=Path)
     parser.add_argument("--out", required=True, type=Path)
     options = parser.parse_args()
 
     if sys.platform != "win32":
         parser.error("the samples are Windows PE files, run this on Windows")
-    if options.plain and options.compiler != "msvc":
-        parser.error("--plain is for MSVC only")
+    if options.mode != "symbols" and options.compiler != "msvc":
+        parser.error(f"--mode {options.mode} is for MSVC only")
     if not (SAMPLES / f"{options.sample}.py").is_file():
         parser.error(f"unknown sample {options.sample}")
 
@@ -185,16 +215,19 @@ def main() -> int:
     (out / "truth").mkdir()
 
     environment = dict(os.environ)
-    if options.compiler == "msvc" and not options.plain:
+    if options.compiler == "msvc" and options.mode == "symbols":
         environment["LDFLAGS"] = MSVC_LINK_FLAGS
-    command = nuitka_command(options.sample, options.compiler, work, options.plain)
+    command = nuitka_command(options.sample, options.compiler, work, options.mode)
     subprocess.run(command, check=True, env=environment, timeout=1500)
+    if options.mode == "onefile":
+        finish_onefile(options.sample, command, work, out)
+        return 0
 
     build_dir = work / f"{options.sample}.build"
     linked = work / f"{options.sample}.dist" / f"{options.sample}.exe"
     report = scons_report(build_dir)
 
-    if options.plain:
+    if options.mode == "plain":
         shutil.copyfile(linked, out / "test" / linked.name)
         same_build = {"method": "plain build without symbols", "symbols": None}
     else:
@@ -210,7 +243,7 @@ def main() -> int:
     (blob_file,) = build_dir.rglob("__constant*.bin")
     shutil.copyfile(blob_file, out / "truth" / "build" / blob_file.name)
     names = artifact.body_names(c_files)
-    symbols = b"" if options.plain else (out / "truth" / same_build["symbols"]).read_bytes()
+    symbols = b"" if options.mode == "plain" else (out / "truth" / same_build["symbols"]).read_bytes()
     leaked = artifact.names_present(names, image)
     if leaked:
         raise artifact.ArtifactError(f"symbols left in the test file: {leaked[:3]}")
@@ -241,11 +274,7 @@ def main() -> int:
         "blob": blob,
         "function_bodies_in_c": len(names),
         "function_bodies_in_symbols": len(artifact.names_present(names, symbols)),
-        "files": {
-            path.relative_to(out).as_posix(): artifact.sha256(path.read_bytes())
-            for path in sorted(out.rglob("*"))
-            if path.is_file()
-        },
+        "files": file_hashes(out),
     }
     (out / "manifest.json").write_text(json.dumps(manifest, indent=2), "utf-8")
     print(json.dumps({k: v for k, v in manifest.items() if k != "files"}, indent=2))

@@ -25,6 +25,10 @@ def evidence(result):
     return {item["check"]: item["passed"] for item in result["version"]["evidence"]}
 
 
+def certainty(result):
+    return tuple(result["version"][key] for key in ("layout", "structure", "integrity"))
+
+
 def names(result):
     return [item["name"] for item in result["blocks"]]
 
@@ -33,7 +37,7 @@ def test_28_is_confirmed_by_its_checksum():
     data = pe_28(CHAIN_28)
     result = analyze(data)
     assert result["status"] == "OK" and result["issues"] == []
-    assert (result["version"]["layout"], result["version"]["confidence"]) == ("2.8", "CONFIRMED")
+    assert certainty(result) == ("2.8", "CONFIRMED", "CHECKED")
     assert evidence(result)["crc32"] is True
     assert names(result) == [".bytecode", "", "__main__"]
     main = result["blocks"][2]
@@ -51,7 +55,7 @@ def test_44_is_only_likely():
     data = pe_44(CHAIN_44)
     result = analyze(data)
     assert result["status"] == "OK" and result["issues"] == []
-    assert (result["version"]["layout"], result["version"]["confidence"]) == ("4.4", "LIKELY")
+    assert certainty(result) == ("4.4", "LIKELY", "UNCHECKED")
     assert names(result) == [".bytecode", "", "__main__"]
     assert result["blob"]["section"] == ".rdata"
     assert result["blob"]["file_offset"] == data.index(b".bytecode\0")
@@ -61,7 +65,7 @@ def test_44_is_only_likely():
 def test_headerless_blob_with_old_dicts_is_read_with_the_old_layout():
     result = analyze(pe_44(CHAIN_28))
     assert (result["status"], result["version"]["layout"]) == ("OK", "2.8")
-    assert result["version"]["confidence"] == "LIKELY"
+    assert certainty(result) == ("2.8", "LIKELY", "UNCHECKED")
 
 
 def test_undecidable_layout_is_ambiguous_but_keeps_what_both_agree_on():
@@ -106,7 +110,13 @@ def test_wrong_checksum_is_reported_and_never_confirmed():
     result = analyze(bytes(data))
     assert result["status"] == "PARTIAL"
     assert "crc_mismatch" in codes(result)
-    assert result["version"]["confidence"] == "LIKELY"
+    assert certainty(result) == ("2.8", "LIKELY", "UNCHECKED")
+
+
+def test_right_checksum_with_an_unknown_tag_is_checked_but_only_likely():
+    result = analyze(pe_28(BYTECODE + block("a", 2, b"n\x7f")))
+    assert result["status"] == "PARTIAL"
+    assert certainty(result) == ("2.8", "LIKELY", "CHECKED")
 
 
 def test_truncated_file():
@@ -193,7 +203,7 @@ def test_json_is_strict_and_versioned(tmp_path):
         raise AssertionError(name)
 
     result = json.loads(text, parse_constant=refuse)
-    assert result["schema_version"] == nuitka_constants.SCHEMA_VERSION == 1
+    assert result["schema_version"] == nuitka_constants.SCHEMA_VERSION == 2
     assert result["file"]["name"] == "x.exe" and str(tmp_path) not in text
     assert result["totals"] == {"blocks": 2, "declared": 5, "decoded": 5}
 

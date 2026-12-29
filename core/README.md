@@ -21,9 +21,14 @@ Exit code: 0 everything was read, 2 read with problems, 1 nothing was read.
 | `NUITKA_NO_CONSTANTS` | Nuitka, but no readable constants |
 | `NOT_NUITKA`, `NOT_PE`, `UNSUPPORTED`, `TOO_LARGE` | nothing was read |
 
-`version.confidence` is `CONFIRMED` only if the checksum of the blob is right, so only up to
-Nuitka 4.0. Newer blobs have no checksum and stay `LIKELY`. **A letter that was changed inside
-such a blob cannot be noticed**: the values are what the file holds.
+`version` keeps two questions apart:
+
+- `structure`: is the blob read in the right way? `CONFIRMED` if the checksum is right and there
+  are no issues, else `LIKELY`. Without a checksum, the Ghidra script can confirm it by the calls
+  that load the blob.
+- `integrity`: are the bytes what Nuitka wrote? `CHECKED` if the checksum is right, else
+  `UNCHECKED`. Since Nuitka 4.1 there is no checksum, so it is always `UNCHECKED`: **a letter that
+  was changed inside such a blob cannot be noticed**, and the values are what the file holds.
 
 ## Constants
 
@@ -54,6 +59,7 @@ which are read without unpickling. Python 3.12, Nuitka 2.8.10 and 4.4.4.
 |---|---|---|
 | 18 Windows programs used during development (16 with symbols or MinGW64, 2 normal) | 8,579 | all |
 | 4 held-out Windows programs, measured once: `s08_thirdparty`, MinGW64 `s06_nested` | 3,252 | all |
+| `s01_class` and `s09_tags` with Nuitka 4.0.8 and 4.1.3, local Linux builds in a test PE | 1,718 | all |
 | `s09_tags` and about 490 standard library modules, local Linux builds in a test PE | 181,301 | all |
 
 `s06_nested` was also a development sample with MSVC, and its blob is the same with MinGW64. So

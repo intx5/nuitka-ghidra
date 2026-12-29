@@ -9,7 +9,7 @@ from dataclasses import dataclass, replace
 from .decoder import LAYOUTS, Limits, decode_block, text_value
 from .pe import MACHINE_X64, PE, RT_RCDATA, NotPE
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 _FIRST_BLOCK = b".bytecode\0"
 _MAX_NAME = 4096
@@ -83,7 +83,7 @@ class _Analysis:
             "status": None,
             "message": "",
             "file": {"name": name, "size": len(data), "sha256": hashlib.sha256(data).hexdigest()},
-            "version": {"layout": None, "confidence": "NONE", "evidence": self.evidence},
+            "version": {"layout": None, "structure": "NONE", "integrity": "UNCHECKED", "evidence": self.evidence},
             "blob": None,
             "totals": {"blocks": 0, "declared": 0, "decoded": 0},
             "issues": self.issues,
@@ -195,7 +195,10 @@ class _Analysis:
         version = self.result["version"]
         version["layout"] = layout
         if layout:
-            version["confidence"] = "CONFIRMED" if checksum and not self.issues else "LIKELY"
+            # The structure of a blob without checksum can be confirmed later, by the calls
+            # that load it. Its values stay unchecked in any case.
+            version["structure"] = "CONFIRMED" if checksum and not self.issues else "LIKELY"
+            version["integrity"] = "CHECKED" if checksum else "UNCHECKED"
         if layout is None or any(issue["code"] == "several_blobs" for issue in self.issues):
             return self.finish("AMBIGUOUS", "The constants cannot be read in one certain way.")
         if self.issues:

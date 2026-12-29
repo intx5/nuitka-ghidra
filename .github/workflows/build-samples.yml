@@ -6,7 +6,7 @@
 #   gh workflow run build-samples.yml -f samples='["s01_class"]' \
 #     -f nuitka='["2.8.10","4.4.4"]' -f compiler=msvc
 name: build-samples
-run-name: ${{ inputs.compiler }}${{ inputs.plain && ' plain' || '' }} ${{ inputs.nuitka }} ${{ inputs.samples }}
+run-name: ${{ inputs.compiler }} ${{ inputs.mode }} ${{ inputs.nuitka }} ${{ inputs.samples }}
 
 on:
   workflow_dispatch:
@@ -30,10 +30,14 @@ on:
         options:
           - msvc
           - mingw64
-      plain:
-        description: Normal user build without symbols (MSVC only)
-        type: boolean
-        default: false
+      mode:
+        description: symbols for test file and truth; plain and onefile are normal user builds (MSVC only)
+        type: choice
+        default: symbols
+        options:
+          - symbols
+          - plain
+          - onefile
 
 permissions:
   contents: read
@@ -52,7 +56,7 @@ jobs:
       SAMPLE: ${{ matrix.sample }}
       NUITKA: ${{ matrix.nuitka }}
       COMPILER: ${{ inputs.compiler }}
-      PLAIN: ${{ inputs.plain && '--plain' || '' }}
+      MODE: ${{ inputs.mode }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -64,10 +68,10 @@ jobs:
       - name: Install pinned packages
         run: python -m pip install --disable-pip-version-check --require-hashes -r "tests/requirements/build-$env:NUITKA.txt"
       - name: Compile once, split into test and truth
-        run: python tests/tools/build_sample.py --sample "$env:SAMPLE" --compiler "$env:COMPILER" $(if ($env:PLAIN) { $env:PLAIN }) --work build/work --out build/out
+        run: python tests/tools/build_sample.py --sample "$env:SAMPLE" --compiler "$env:COMPILER" --mode "$env:MODE" --work build/work --out build/out
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: ${{ matrix.sample }}-nuitka-${{ matrix.nuitka }}-${{ inputs.compiler }}${{ inputs.plain && '-plain' || '' }}
+          name: ${{ matrix.sample }}-nuitka-${{ matrix.nuitka }}-${{ inputs.compiler }}${{ inputs.mode != 'symbols' && format('-{0}', inputs.mode) || '' }}
           path: build/out
           if-no-files-found: error
           retention-days: 7

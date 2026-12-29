@@ -59,7 +59,7 @@ if __name__ == "__main__":
         report = measure(*program_of(folder))
         result = report["result"]
         print(f"{Path(folder).name:42} {result['status']:9} {result['version']['layout']} "
-              f"{result['version']['confidence']:9} right {report['right']}/{report['total']} "
+              f"{result['version']['structure']:9} {result['version']['integrity']:9} right {report['right']}/{report['total']} "
               f"wrong {len(report['wrong'])} missing {len(report['missing'])} issues {len(result['issues'])}")
         for item in report["wrong"][:5]:
             print("   wrong:", str(item)[:400])

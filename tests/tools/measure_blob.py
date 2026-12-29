@@ -17,7 +17,7 @@ with tempfile.NamedTemporaryFile(suffix=".exe") as file:
     file.flush()
     report = measure.measure(file.name, folder)
 result = report["result"]
-print(result["status"], result["version"]["layout"], result["version"]["confidence"], result["totals"])
+print(result["status"], result["version"]["layout"], result["version"]["structure"], result["version"]["integrity"], result["totals"])
 print(f"right {report['right']}/{report['total']} wrong {len(report['wrong'])} missing {len(report['missing'])}")
 print("tags", dict(report["tags"].most_common()))
 print("types, nested included", dict(report["kinds"].most_common()))

@@ -82,7 +82,7 @@ def judge(data, original, damaged):
         return "reported"
     if values(result) == values(original):
         return "same"
-    if result["version"]["confidence"] == "CONFIRMED":
+    if result["version"]["integrity"] == "CHECKED":
         return "SILENT despite checksum"
     if result["totals"]["blocks"] < original["totals"]["blocks"]:
         return "SILENT loss of blocks"

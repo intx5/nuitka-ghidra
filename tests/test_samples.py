@@ -11,13 +11,22 @@ from pathlib import Path
 import pytest
 
 import measure
+from nuitka_constants import analyze_file
 
 ROOT = Path(__file__).resolve().parent.parent
 HELD_OUT = ("s08_", "s06_nested-nuitka-2.8.10-mingw64", "s06_nested-nuitka-4.4.4-mingw64")
-BUILDS = [p for p in sorted((ROOT / "artifacts").glob("s*")) if not p.name.startswith(HELD_OUT)]
+ONEFILE = sorted((ROOT / "artifacts").glob("s*-onefile"))
+BUILDS = [p for p in sorted((ROOT / "artifacts").glob("s*")) if not p.name.startswith(HELD_OUT) and p not in ONEFILE]
 
 pytestmark = pytest.mark.skipif(not BUILDS, reason="needs the build artifacts")
 each_build = pytest.mark.parametrize("folder", BUILDS, ids=lambda p: p.name)
+
+
+@pytest.mark.skipif(not ONEFILE, reason="needs the onefile builds")
+@pytest.mark.parametrize("folder", ONEFILE, ids=lambda p: p.name)
+def test_onefile_is_recognized(folder):
+    result = analyze_file(next((folder / "test").glob("*.exe")))
+    assert result["status"] == "ONEFILE" and result["blocks"] == []
 
 
 @each_build

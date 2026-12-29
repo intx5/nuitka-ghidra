@@ -43,6 +43,10 @@ The change happened inside the 4.x series. Of the tags that were checked (2.0,
 2.4.8, 2.8.10, 4.0, 4.0.8, 4.1.3, 4.2.2, 4.3.5, 4.4.4), the header and the
 resource exist up to 4.0.8 and are gone from 4.1.3 on [S].
 
+Local Linux builds of `s01_class` and `s09_tags` with 4.0.8 and 4.1.3 were read
+correctly, all 1,718 constants [L]. Both use the 2.8 layout; 4.0.8 has a right checksum,
+4.1.3 has no header. No 4.2 or 4.3 build was tested.
+
 `NUITKA_RESOURCE_MODE` and ClangCL can select other placements [S], so a missing
 resource does not prove that a 2.x file is not Nuitka. 4.4.4 also has an optional
 mode with one separate blob per module and no name table
@@ -217,8 +221,9 @@ What the stripped Windows programs show [W]:
 - The set of names in these calls equals the set of block names in 20 of 20 builds.
   This is check 3 of section 8, done on the program alone.
 - With MSVC, `rdx` holds the address of the module's table for every compiled module.
-  For the name `""` it is the shared table. For `".bytecode"` it can be a register,
-  because that table may be allocated at run time.
+  For the name `""` it is the shared table. For `".bytecode"` it is the static array
+  `bytecode_data`, 22 of 22 builds [W]. Its address can be in a register that was set much
+  earlier (MSVC), and GCC can read a table address from a constant pointer (`.refptr`) [W].
 - The same name can be passed by more than one call. `__main__` and `.bytecode` have
   two each.
 

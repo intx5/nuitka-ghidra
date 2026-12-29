@@ -35,10 +35,12 @@ def _resources(items, rva):
     return bytes(out + payload)
 
 
-def make_pe(rdata=b"\0" * 16, resources=(), machine=0x8664):
-    """`resources` is a list of (type, id, data)."""
+def make_pe(rdata=b"\0" * 16, resources=(), machine=0x8664, text=b"\xc3" * 16, writable=b""):
+    """`resources` is a list of (type, id, data). The sections follow each other from 0x1000."""
     align = 0x200
-    sections = [(b".text", b"\xc3" * 16, 0x60000020), (b".rdata", rdata, 0x40000040)]
+    sections = [(b".text", text, 0x60000020), (b".rdata", rdata, 0x40000040)]
+    if writable:
+        sections.append((b".data", writable, 0xC0000040))
     if resources:
         sections.append((b".rsrc", None, 0x40000040))
     plus = machine != 0x14C
@@ -84,3 +86,67 @@ def pe_44(chain, after=struct.pack("<QQ", 0x14000A000, 0xFFFFFFFFFFFFFFFF)):
         position = end + 5 + struct.unpack_from("<I", chain, end + 1)[0]
     strings = b"\0" + b"\0".join(names) + b"\0"
     return make_pe(rdata=b"\xff" * 16 + chain + bytes(-len(chain) % 8) + after + strings)
+
+
+def loading_program(chain, calls, header=False, table_bytes=0x800, rbx=(), between=b"", before_call=b""):
+    """A program whose entry function loads the blocks like Nuitka's code does.
+
+    `calls` is a list of (name, table, function): the table is an offset in .data, an
+    absolute RVA as ("rva", n), None for a register, or ("const", n) and ("variable", n)
+    for a pointer to offset n that lies in read-only or in writable memory; the function is 0 or 1, for one of
+    two possible loaders. RBX gets the addresses of the tables in `rbx`, one after the other,
+    and `between` is code that follows; `before_call` is code between arguments and call.
+    Returns the file and the RVA of .data.
+    """
+    strings, places = bytearray(b"\xff" * 8 + b"\0"), {}
+    for name, _, _ in calls:
+        if name is not None and name not in places:
+            places[name] = len(strings)
+            strings += name.encode() + b"\0"
+    strings += bytes(-len(strings) % 16)
+    blob = b"" if header else chain
+    rdata = bytes(strings) + blob + bytes(-len(blob) % 8) + struct.pack("<QQ", 0x14000A000, 2**64 - 1)
+    rdata_rva = 0x2000
+    data_rva = rdata_rva + -(-(len(rdata) + 8 * len(calls)) // 0x1000) * 0x1000
+    data = bytearray(table_bytes)
+    pointers = {}
+    for number, (_, table, _) in enumerate(calls):
+        if isinstance(table, tuple) and table[0] in ("const", "variable"):
+            value = struct.pack("<Q", 0x140000000 + data_rva + table[1])
+            if table[0] == "const":
+                pointers[table] = rdata_rva + len(rdata)
+                rdata += value
+            else:
+                pointers[table] = data_rva + len(data) - 8 * (number + 1)
+                data[len(data) - 8 * (number + 1):len(data) - 8 * number] = value
+    loaders = (0x1E00, 0x1F00)
+    code = bytearray(b"\x53")  # push rbx
+
+    def relative(opcode, target):
+        code.extend(opcode)
+        code.extend(struct.pack("<i", target - (0x1000 + len(code) + 4)))
+
+    for table in rbx:
+        relative(b"\x48\x8d\x1d", data_rva + table)
+    code.extend(between)
+    for name, table, function in calls:
+        if name is None:
+            code.extend(b"\x49\x89\xd8")  # mov r8, rbx
+        else:
+            relative(b"\x4c\x8d\x05", rdata_rva + places[name])
+        if table is None:
+            code.extend(b"\x48\x89\xda")  # mov rdx, rbx
+        elif table in pointers:
+            relative(b"\x48\x8b\x15", pointers[table])  # mov rdx, [pointer]
+        else:
+            relative(b"\x48\x8d\x15", table[1] if isinstance(table, tuple) else data_rva + table)
+        code.extend(before_call)
+        relative(b"\xe8", loaders[function])
+        # Use the first slot: mov rcx, [table]; call the second loader-like function
+        if isinstance(table, int):
+            relative(b"\x48\x8b\x0d", data_rva + table)
+    code.extend(b"\x5b\xc3")
+    assert len(code) < 0xE00
+    text = bytes(code).ljust(0xE00, b"\xcc") + b"\x48\x31\xc0\xc3".ljust(0x100, b"\xcc") + b"\x31\xc0\xc3".ljust(0x100, b"\xcc")
+    resources = [(10, 3, with_header(chain))] if header else ()
+    return make_pe(rdata=rdata, resources=resources, text=text, writable=bytes(data)), data_rva
