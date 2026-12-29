@@ -1,0 +1,68 @@
+# Compiles the harmless sample programs into Windows PE test files.
+# Every job makes one compilation and splits it into test/ and truth/.
+# The compiled programs are never executed.
+#
+# Starts by hand only. One job runs per sample and Nuitka version, for example:
+#   gh workflow run build-samples.yml -f samples='["s01_class"]' \
+#     -f nuitka='["2.8.10","4.4.4"]' -f compiler=msvc
+name: build-samples
+run-name: ${{ inputs.compiler }} ${{ inputs.nuitka }} ${{ inputs.samples }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      samples:
+        description: JSON list of samples, such as ["s01_class","s06_nested"]
+        type: string
+        required: true
+      nuitka:
+        description: Nuitka versions
+        type: choice
+        required: true
+        options:
+          - '["2.8.10","4.4.4"]'
+          - '["2.8.10"]'
+          - '["4.4.4"]'
+      compiler:
+        description: C compiler
+        type: choice
+        required: true
+        options:
+          - msvc
+          - mingw64
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: ${{ matrix.sample }} ${{ matrix.nuitka }} ${{ inputs.compiler }}
+    runs-on: windows-2022
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        sample: ${{ fromJSON(inputs.samples) }}
+        nuitka: ${{ fromJSON(inputs.nuitka) }}
+    env:
+      SAMPLE: ${{ matrix.sample }}
+      NUITKA: ${{ matrix.nuitka }}
+      COMPILER: ${{ inputs.compiler }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12.10"
+          architecture: x64
+      - name: Install pinned packages
+        run: python -m pip install --disable-pip-version-check --require-hashes -r "tests/requirements/build-$env:NUITKA.txt"
+      - name: Compile once, split into test and truth
+        run: python tests/tools/build_sample.py --sample "$env:SAMPLE" --compiler "$env:COMPILER" --work build/work --out build/out
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ matrix.sample }}-nuitka-${{ matrix.nuitka }}-${{ inputs.compiler }}
+          path: build/out
+          if-no-files-found: error
+          retention-days: 7

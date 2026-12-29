@@ -1,0 +1,19 @@
+# Compiled samples and generated C code are CI artifacts, never commits.
+/build/
+/artifacts/
+*.exe
+*.dll
+*.pyd
+*.pdb
+*.obj
+*.const
+*.build/
+*.dist/
+
+__pycache__/
+*.pyc
+.pytest_cache/
+.venv/
+
+# Local assistant session notes
+.remember/

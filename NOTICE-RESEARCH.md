@@ -1,0 +1,42 @@
+# Research notes and third-party boundaries
+
+## Nuitka
+
+The source of 2.8.10 (Apache-2.0) and 4.4.4 (AGPL-3.0) was read to learn the
+format. FORMAT.md describes it in our own words. No code was copied.
+
+## disrobe
+
+Its license restricts use for competing development (clauses 4.6 and 4.7).
+
+**Seen, before that clause was read (2026-12-29):**
+
+- the list of files in its repository, and the main lines of its README
+- LICENSE and LICENSING.md
+- `docs/src/integrations/editor-plugins.md` and `plugins/ghidra/README.md`. The
+  latter describes how the plugin is split into a parser and an applier, and names
+  the report formats it accepts
+- function signatures and field names from a text search of
+  `plugins/ghidra/disrobe_import.py`
+- the help text and one schema line of its Nuitka command-line source file
+
+Text searches over a few more of its files, including parts of its Nuitka pass,
+showed no content.
+
+**Not seen:** its code for decoding Nuitka constants.
+
+**Stopped:** reading ended when the clause was found. The program was never run, and
+all local copies were deleted the same day. It will not be opened, run or used in
+tests again.
+
+This project's split into a core and a Ghidra part was in the project brief before
+any of this was read.
+
+## nuitka-recover
+
+MIT license, for Binary Ninja. It may be used in tests as a second opinion only. The
+reference is always our own build with symbols.
+
+## binuitka
+
+It has no license, so nothing from it is used.
