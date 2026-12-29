@@ -13,11 +13,16 @@ _NAMESPACE_LIMIT = 90
 _ESCAPES = {"\\": "\\\\", "'": "\\'", "\n": "\\n", "\r": "\\r", "\t": "\\t"}
 
 
-def _escape(text):
+def escape(text, backslash=True):
+    """The text without line breaks, control and direction characters.
+
+    The result is a Python literal. Without `backslash`, backslashes and quotes stay as they
+    are, which is easier to read but not exact.
+    """
     out = []
     for char in text:
         code = ord(char)
-        if char in _ESCAPES:
+        if char in _ESCAPES and (backslash or char not in "\\'"):
             out.append(_ESCAPES[char])
         elif char.isprintable():
             out.append(char)
@@ -28,7 +33,7 @@ def _escape(text):
     return "".join(out)
 
 
-def _disarm(text):
+def disarm(text):
     return text.replace("{@", "{\\x40")
 
 
@@ -50,7 +55,7 @@ class _Writer:
     def quoted(self, text, prefix=""):
         # Escaping only makes text longer, so more than `left` characters never fit.
         short = text[: max(self.left, 0) + 1]
-        self.plain(f"{prefix}'{_escape(short)}")
+        self.plain(f"{prefix}'{escape(short)}")
         if len(short) < len(text):
             self.cut = True
         self.plain("'")
@@ -137,15 +142,27 @@ class _Writer:
             raise ValueError(f"unknown type {kind}")
 
     def code(self, v):
-        self.plain(f"<{v['kind']} {_escape(v['qualname'][:COMMENT_LIMIT])}")
-        if v["kind"] == "function":
-            count = v["argcount"] + v["kwonly"]
-            names = list(v["varnames"][:count])
-            stars = v["varnames"][count:count + v["varargs"] + v["varkw"]]
-            marks = ["*"] * v["varargs"] + ["**"] * v["varkw"]
-            names += [mark + name for mark, name in zip(marks, stars)]
-            self.plain("(" + ", ".join(_escape(name[:COMMENT_LIMIT]) for name in names[:COMMENT_LIMIT]) + ")")
-        self.plain(f", line {v['line']}>")
+        self.plain(f"<{v['kind']} {escape(signature(v['qualname'], v)[:COMMENT_LIMIT])}, line {v['line']}>")
+
+
+def signature(qualname, code):
+    """The name with the parameters as Python shows them. Default values are not known."""
+    if code is None or code["kind"] != "function":
+        return qualname
+    names, count = code["varnames"], code["argcount"]
+    parts = list(names[:count])
+    if code["posonly"]:
+        parts.insert(code["posonly"], "/")
+    keywords = names[count:count + code["kwonly"]]
+    stars = list(names[count + code["kwonly"]:][:code["varargs"] + code["varkw"]])
+    if code["varargs"] and stars:
+        parts.append("*" + stars.pop(0))
+    elif keywords:
+        parts.append("*")
+    parts += keywords
+    if code["varkw"] and stars:
+        parts.append("**" + stars[0])
+    return f"{qualname}({', '.join(parts)})"
 
 
 def literal(value, limit=COMMENT_LIMIT):
@@ -153,16 +170,32 @@ def literal(value, limit=COMMENT_LIMIT):
     writer = _Writer(limit)
     writer.value(value)
     text = "".join(writer.parts)
-    return _disarm(text + " … (cut, the full value is in the JSON output)" if writer.cut else text)
+    return disarm(text + " … (cut, the full value is in the JSON output)" if writer.cut else text)
 
 
 def comment(value, module, index, structure, integrity, status):
-    where = _escape(module[:200]) or "shared"
+    where = escape(module[:200]) or "shared"
     text = (f"{literal(value)}\n[Nuitka {where} #{index}: {value['type']}, "
             f"structure {structure}, integrity {integrity}]")
     if status != "OK":
         text = f"{status} RESULT, may be damaged\n{text}"
-    return _disarm(text)
+    return disarm(text)
+
+
+def comment_text(lines, note):
+    """A comment for a function: one line per Python function, then what is known about it."""
+    shown = [escape(line[:COMMENT_LIMIT]) for line in lines[:20]]
+    if len(lines) > 20:
+        shown[-1] = f"... and {len(lines) - 19} more"
+    return disarm("\n".join([*shown, f"[Nuitka {escape(note[:COMMENT_LIMIT])}]"]))
+
+
+def identifier(name):
+    """A plain name for a Python name. Letters outside ASCII stay readable as their number."""
+    text = name[1:-1] if name[:1] == "<" and name[-1:] == ">" else name
+    text = "".join(c if c.isascii() and c.isalnum() else f"u{ord(c):04x}" if c.isalnum() else "_" for c in text[:_NAMESPACE_LIMIT])
+    text = text[:_NAMESPACE_LIMIT]
+    return "_" + text if text[:1].isdigit() else text or "unnamed"
 
 
 def _plain(text, limit):
@@ -205,7 +238,7 @@ def _hint(v, depth=0):
     return "_".join(_hint(item, depth + 1) for item in items) or "empty"
 
 
-def _unique(names):
+def unique(names):
     """Number repeated names. The result depends only on the names and their order."""
     used, result = set(), []
     counters = {}
@@ -225,10 +258,10 @@ def labels(values):
     for value in values:
         hint = _plain(_hint(value), _LABEL_LIMIT - len(value["type"]) - 1)
         names.append(f"{value['type']}_{hint}" if hint else value["type"])
-    return _unique(names)
+    return unique(names)
 
 
 def namespaces(modules):
     """One unique, plain namespace name per module; "" holds the shared constants."""
-    return _unique([
+    return unique([
         re.sub(r"[^A-Za-z0-9_.\-]", "_", name[:_NAMESPACE_LIMIT]) if name else "shared" for name in modules])

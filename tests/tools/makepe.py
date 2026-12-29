@@ -88,14 +88,19 @@ def pe_44(chain, after=struct.pack("<QQ", 0x14000A000, 0xFFFFFFFFFFFFFFFF)):
     return make_pe(rdata=b"\xff" * 16 + chain + bytes(-len(chain) % 8) + after + strings)
 
 
-def loading_program(chain, calls, header=False, table_bytes=0x800, rbx=(), between=b"", before_call=b""):
+def loading_program(chain, calls, header=False, table_bytes=0x800, rbx=(), between=b"", before_call=b"", more=None, entries=(), start=False):
     """A program whose entry function loads the blocks like Nuitka's code does.
 
     `calls` is a list of (name, table, function): the table is an offset in .data, an
     absolute RVA as ("rva", n), None for a register, or ("const", n) and ("variable", n)
     for a pointer to offset n that lies in read-only or in writable memory; the function is 0 or 1, for one of
-    two possible loaders. RBX gets the addresses of the tables in `rbx`, one after the other,
+    two possible loaders. RBX gets the addresses of the tables in `rbx`, one after the other
+    (bytes there are other code in between),
     and `between` is code that follows; `before_call` is code between arguments and call.
+    `more(relative, code, data_rva)` adds code at the end. `entries` are module names for which
+    the end of .data gets a pointer to the name and one to the entry function. An entry can
+    also be (name, index, size) of a module that is stored as bytecode. With `start`, they get
+    another function, at 0x1B00, that calls the entry function.
     Returns the file and the RVA of .data.
     """
     strings, places = bytearray(b"\xff" * 8 + b"\0"), {}
@@ -103,6 +108,10 @@ def loading_program(chain, calls, header=False, table_bytes=0x800, rbx=(), betwe
         if name is not None and name not in places:
             places[name] = len(strings)
             strings += name.encode() + b"\0"
+    for entry in entries:
+        if isinstance(entry, tuple):
+            places[entry[0]] = len(strings)
+            strings += entry[0].encode() + b"\0"
     strings += bytes(-len(strings) % 16)
     blob = b"" if header else chain
     rdata = bytes(strings) + blob + bytes(-len(blob) % 8) + struct.pack("<QQ", 0x14000A000, 2**64 - 1)
@@ -127,7 +136,10 @@ def loading_program(chain, calls, header=False, table_bytes=0x800, rbx=(), betwe
         code.extend(struct.pack("<i", target - (0x1000 + len(code) + 4)))
 
     for table in rbx:
-        relative(b"\x48\x8d\x1d", data_rva + table)
+        if isinstance(table, bytes):
+            code.extend(table)
+        else:
+            relative(b"\x48\x8d\x1d", data_rva + table)
     code.extend(between)
     for name, table, function in calls:
         if name is None:
@@ -145,8 +157,93 @@ def loading_program(chain, calls, header=False, table_bytes=0x800, rbx=(), betwe
         # Use the first slot: mov rcx, [table]; call the second loader-like function
         if isinstance(table, int):
             relative(b"\x48\x8b\x0d", data_rva + table)
+    for number, entry in enumerate(entries):
+        name, *stored = entry if isinstance(entry, tuple) else (entry, 0, 0)
+        struct.pack_into("<QQII", data, len(data) - 32 * (number + 1), 0x140000000 + rdata_rva + places[name],
+                         0 if isinstance(entry, tuple) else 0x140001B00 if start else 0x140001000, *stored)
+    if more:
+        more(relative, code, data_rva)
     code.extend(b"\x5b\xc3")
-    assert len(code) < 0xE00
-    text = bytes(code).ljust(0xE00, b"\xcc") + b"\x48\x31\xc0\xc3".ljust(0x100, b"\xcc") + b"\x31\xc0\xc3".ljust(0x100, b"\xcc")
+    if start:
+        # The entry function above only becomes a helper that the real start function calls.
+        assert len(code) <= 0xB00
+        code.extend(b"\xcc" * (0xB00 - len(code)))
+        code.extend(b"\x48\x83\xec\x28")
+        relative(b"\xe8", 0x1000)
+        code.extend(b"\x48\x83\xc4\x28\xc3")
+    assert len(code) <= 0xC00
+    stubs = b"".join((b"\xb8" + struct.pack("<I", n) + b"\xc3").ljust(16, b"\xcc") for n in range(28))
+    only = b"\x48\x8d\x05" + struct.pack("<i", 0x1C00 + 16 * 27 - (0x1DC0 + 7)) + b"\x48\x89\x41\x48\xc3"  # stores the address
+    stubs += only.ljust(16, b"\xcc") + b"".join((b"\xb8" + struct.pack("<I", n) + b"\xc3").ljust(16, b"\xcc") for n in (1, 2, 3))
+    text = bytes(code).ljust(0xC00, b"\xcc") + stubs + b"\x48\x31\xc0\xc3".ljust(0x100, b"\xcc") + b"\x31\xc0\xc3".ljust(0x100, b"\xcc")
     resources = [(10, 3, with_header(chain))] if header else ()
     return make_pe(rdata=rdata, resources=resources, text=text, writable=bytes(data)), data_rva
+
+
+CREATE_ONE, CREATE_FUNCTION, CREATE_BODY, USE_CODE = 0x1DC0, 0x1DD0, 0x1DE0, 0x1DF0  # the last four stubs
+ONLY_BODY = 27  # the body that CREATE_ONE knows
+
+
+def body(number):
+    """RVA of a small function that stands for compiled Python code."""
+    return 0x1C00 + 16 * number
+
+
+def other_function(relative, code, data_rva):
+    """A call that also gets a function and a text, but creates nothing."""
+    relative(b"\xe8", body(9))
+    relative(b"\x48\x8d\x0d", body(9))
+    relative(b"\x48\x8b\x15", data_rva + 0x100)
+    code.extend(b"\x45\x31\xc0")
+    relative(b"\xe8", body(10))
+
+
+def inlined(code_slots, numbers, table=0x100):
+    """Code for `more`: a function reads code objects and stores the addresses of bodies itself,
+    as GCC does with the only generator of a program."""
+    def more(relative, code, data_rva):
+        for number in numbers:
+            relative(b"\xe8", body(number))
+        for slot in code_slots:
+            relative(b"\x48\x8b\x15", data_rva + table + 8 * slot)
+        for number in numbers:
+            relative(b"\x48\x8d\x05", body(number))
+            code.extend(b"\x48\x89\x44\x24\x08")
+        relative(b"\xe8", body(20))
+    return more
+
+
+def creating(creations, table=0x100):
+    """Code for `more` that creates functions as Nuitka 4.4 does.
+
+    A creation is (shape, body number or None, name slot, qualname slot or None, code slot or None).
+    The shape "only" is a body for which the creating function was specialized by the compiler.
+    """
+    def more(relative, code, data_rva):
+        slot = lambda index: data_rva + table + 8 * index
+        for number in sorted({c[1] for c in creations if c[1] is not None}):
+            relative(b"\xe8", body(number))  # a plain call, so that Ghidra makes a function there
+        code.extend(b"\x48\x83\xec\x60")
+        for shape, number, name, qualname, constant in creations:
+            if constant is None:
+                code.extend(b"\x31\xc0")
+            else:
+                relative(b"\x48\x8b\x15", slot(constant))
+                relative(b"\xe8", USE_CODE)
+            function = shape == "function"
+            code.extend(b"\x49\x89\xc1" if function else b"\x48\x89\x44\x24\x20")  # r9 or [rsp + 0x20]
+            relative(b"\x48\x8b\x15" if function else b"\x4c\x8b\x05", slot(name))  # rdx or r8
+            if qualname is None:
+                code.extend(b"\x45\x31\xc0" if function else b"\x45\x31\xc9")
+            else:
+                relative(b"\x4c\x8b\x05" if function else b"\x4c\x8b\x0d", slot(qualname))  # r8 or r9
+            if shape == "only":
+                relative(b"\xe8", CREATE_ONE)
+                continue
+            if number is None:
+                code.extend(b"\x31\xc9")
+            else:
+                relative(b"\x48\x8d\x0d", body(number))
+            relative(b"\xe8", CREATE_FUNCTION if function else CREATE_BODY)
+        code.extend(b"\x48\x83\xc4\x60")
+    return more

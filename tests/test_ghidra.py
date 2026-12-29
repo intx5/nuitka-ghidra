@@ -245,7 +245,7 @@ def test_table_address_in_a_variable_is_doubt(opened):
 
 
 JUMP = b"\xeb\x02\xcc\xcc"  # jmp over two bytes
-TWO_PATHS = b"\x85\xc9\x74\x02\x31\xc0"  # test ecx, ecx; jz over xor eax, eax
+SKIP = b"\x85\xc9\x74\x07"  # test ecx, ecx; jz over the next lea
 
 
 @pytest.mark.parametrize("between", [b"", JUMP])
@@ -263,7 +263,7 @@ def test_jump_between_arguments_and_call(opened):
 
 
 def test_register_with_two_values_and_two_paths_is_doubt(opened):
-    report = run(opened(loading_program(CHAIN, CALLS, rbx=[0x180, 0x1C0], between=TWO_PATHS)[0]))
+    report = run(opened(loading_program(CHAIN, CALLS, rbx=[0x180, SKIP, 0x1C0])[0]))
     assert report.labeled == 6
     assert [(s.module, "address" in s.reason) for s in report.skipped] == [(".bytecode", True)]
 
@@ -298,7 +298,7 @@ def test_other_programs_are_not_changed(opened, data):
     assert not report.changed and state(program) == before and program.getModificationNumber() == number
 
 
-SCRIPT = Path(__file__).resolve().parent.parent / "ghidra" / "NuitkaConstants.py"
+SCRIPT = Path(__file__).resolve().parent.parent / "ghidra" / "NuitkaAnalysis.py"
 
 
 def test_the_script_itself(opened):
@@ -320,7 +320,7 @@ def test_the_script_itself(opened):
 def test_search_time_grows_with_the_file_only():
     """A run of bytes without any zero must not be searched again from every position."""
     import time
-    from nuitka_labels.program import c_strings
+    from nuitka_labels.loader import c_strings
     start = time.monotonic()
     assert list(c_strings(b"x" * 5_000_000, {b"mod"})) == []
     assert list(c_strings(b"mod\0" * 3 + b"xmod\0\0mod", {b"mod"})) == [(b"mod", 0), (b"mod", 4), (b"mod", 8)]

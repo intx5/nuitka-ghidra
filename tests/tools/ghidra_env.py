@@ -57,4 +57,6 @@ def state(program):
     options = program.getOptions("Program Information")
     values = sorted((str(n), str(options.getValueAsString(n))) for n in options.getOptionNames())
     data = [(str(d.getAddress()), str(d.getDataType().getName())) for d in listing.getDefinedData(True)]
-    return symbols, comments, marks, values, data
+    functions = [(str(f.getEntryPoint()), str(f.getPrototypeString(True, True)), str(f.getName(True)))
+                 for f in program.getFunctionManager().getFunctions(True)]
+    return symbols, comments, marks, values, data, functions

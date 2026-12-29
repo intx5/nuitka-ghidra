@@ -1,14 +1,15 @@
-# Labels the constants of a program that was compiled with Nuitka.
+# Decodes a program that was compiled with Nuitka. Start it with NuitkaGhidra.java, which
+# also works, and says what to do, if Ghidra runs without PyGhidra.
 #
-# Every constant slot gets a short name in the namespace of its module, and its full value
-# as a repeatable comment. The program is never run. Your own names and comments stay, and
-# one Undo takes everything back. Run the auto analysis first.
+# Constants get a short name and their full value as a comment, compiled functions get their
+# Python name, and URLs, IP addresses, paths and registry keys get a bookmark. The program is
+# never run. Your own names and comments stay, and one Undo takes everything back. Run the
+# auto analysis first.
 #
 # Without arguments, the script shows what it found and asks before it changes anything.
 # Arguments for headless use: "apply" or "dry-run".
 #
 # @category Nuitka
-# @menupath Tools.Nuitka.Label constants
 # @runtime PyGhidra
 
 import sys
@@ -34,14 +35,20 @@ def main():
     for slot in report.slots[:20]:
         print(f"{slot.address} {slot.namespace}::{slot.label}")
     if len(report.slots) > 20:
-        print(f"... and {len(report.slots) - 20} more")
+        print(f"... and {len(report.slots) - 20} more constants")
+    for function in report.functions[:20]:
+        print(f"{function.address} {'::'.join(function.path) if function.name else 'no name'} {function.certainty}")
+    if len(report.functions) > 20:
+        print(f"... and {len(report.functions) - 20} more functions")
     if arguments == ["dry-run"]:
         print("Dry run, nothing was changed.")
     elif report.slots:
         warning = "" if report.status == "OK" else f"{report.status} RESULT: some constants may be missing or damaged.\n\n"
-        question = (f"{warning}{len(report.slots)} constants in {len(report.tables)} modules, structure "
-                    f"{report.structure}, integrity {report.integrity}.\n\nLabel them?")
-        if arguments == ["apply"] or not isRunningHeadless() and askYesNo("Nuitka constants", question):
+        named = sum(bool(function.name) for function in report.functions)
+        question = (f"{warning}{len(report.slots)} constants, {named} functions and {len(report.indicators)} URLs, addresses, "
+                    f"paths and registry keys in {len(report.tables)} modules, structure {report.structure}, integrity "
+                    f"{report.integrity}.\n\nWrite names, comments and bookmarks?")
+        if arguments == ["apply"] or not isRunningHeadless() and askYesNo("Nuitka", question):
             write_plan(currentProgram, report, monitor)
     print(report.summary())
     if report.status != "OK" and not isRunningHeadless():

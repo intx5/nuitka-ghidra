@@ -20,12 +20,13 @@ import slot_truth  # noqa: E402
 
 
 def our_labels(program):
-    """RVA -> (label, comment) for everything in the namespace "nuitka"."""
+    """RVA -> (label, comment) for the constants in the namespace "nuitka"."""
     from ghidra.program.model.listing import CommentType
+    from ghidra.program.model.symbol import SymbolType
     found = {}
     for symbol in program.getSymbolTable().getAllSymbols(False):
         path = [str(part) for part in symbol.getPath()]
-        if path[0] == "nuitka" and len(path) == 3:
+        if path[0] == "nuitka" and len(path) == 3 and symbol.getSymbolType() == SymbolType.LABEL:
             address = symbol.getAddress()
             text = program.getListing().getComment(CommentType.REPEATABLE, address)
             found[address.subtract(program.getImageBase())] = ("::".join(path), str(text))

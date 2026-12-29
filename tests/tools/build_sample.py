@@ -42,6 +42,12 @@ SAMPLES = TOOLS.parent / "samples"
 # /OPT:REF and /OPT:ICF. A normal release build has both, so restore them.
 MSVC_LINK_FLAGS = "/OPT:REF /OPT:ICF"
 
+# Left out to keep the build below an hour: pip and setuptools, which HTTPie only needs for
+# its plugins, and the lexers of Pygments, which are mostly tables. No sample is ever run.
+MORE_OPTIONS = {
+    "s10_httpie": ["--nofollow-import-to=pip,setuptools,_distutils_hack,pygments.lexers.*"],
+}
+
 
 def nuitka_command(sample: str, compiler: str, work: Path, mode: str) -> list[str]:
     # Do not add --no-progressbar: with it, every download in 2.8.10 fails with
@@ -61,6 +67,7 @@ def nuitka_command(sample: str, compiler: str, work: Path, mode: str) -> list[st
         "--disable-ccache",
         f"--output-dir={work}",
         f"--report={work / 'compilation-report.xml'}",
+        *MORE_OPTIONS.get(sample, []),
         str(SAMPLES / f"{sample}.py"),
     ]
 
@@ -218,7 +225,7 @@ def main() -> int:
     if options.compiler == "msvc" and options.mode == "symbols":
         environment["LDFLAGS"] = MSVC_LINK_FLAGS
     command = nuitka_command(options.sample, options.compiler, work, options.mode)
-    subprocess.run(command, check=True, env=environment, timeout=1500)
+    subprocess.run(command, check=True, env=environment, timeout=3000)
     if options.mode == "onefile":
         finish_onefile(options.sample, command, work, out)
         return 0

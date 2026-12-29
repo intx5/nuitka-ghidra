@@ -1,34 +1,32 @@
-"""Find the constant tables of a Nuitka program in Ghidra and label their slots.
+"""Label the constants and name the functions of a Nuitka program in Ghidra.
 
 First a plan is made, and making it changes nothing. Writing happens afterwards in one
 transaction. Whatever is in doubt is left alone and reported. No symbols are needed.
 """
 
-import re
-from collections import defaultdict
+from collections import Counter
 from dataclasses import dataclass, field
 
-from ghidra.program.model.address import Address
-from ghidra.program.model.lang import Register
 from ghidra.program.model.listing import BookmarkType, CommentType, Program
-from ghidra.program.model.scalar import Scalar
 from ghidra.program.model.symbol import SourceType
 from ghidra.util.task import TaskMonitor
 
-import jpype
 from nuitka_constants import Limits, analyze
 
-from .text import comment, labels, literal, namespaces
+from .functions import FunctionFinder
+from .indicators import defang, find
+from .loader import Loader, original_file, raw_name
+from .modules import GROUPS, KNOWN_LIBRARY, STDLIB, USER_CANDIDATE, classify
+from .text import comment, disarm, escape, labels, literal, namespaces, unique
 
 NAMESPACE = "nuitka"
 CATEGORY = "Nuitka"
 STATUS_OPTION = "Nuitka constants"
 POINTER = 8
 LIMITS = Limits()
-_MAX_NAME = 4096
-_MAX_STEPS = 64
 _MAX_WARNINGS = 50
-_PRESERVED = {"RBX", "RBP", "RDI", "RSI", "R12", "R13", "R14", "R15"}  # by calls on Windows x64
+_SHOWN_INDICATORS = 50
+_MARK_LIMIT = 500
 
 
 @dataclass
@@ -48,6 +46,24 @@ class Skipped:
 
 
 @dataclass
+class Module:
+    name: str
+    group: str  # STDLIB, KNOWN_LIBRARY or USER_CANDIDATE; from the name only
+    why: str
+    compiled: bool  # false for modules that are stored as bytecode
+    functions: int = 0
+
+
+@dataclass
+class Indicator:
+    address: object  # None if the table of the module is not known
+    module: str  # empty for the shared constants
+    library: bool
+    kind: str
+    text: str  # not defanged
+
+
+@dataclass
 class Report:
     status: str
     message: str
@@ -60,10 +76,19 @@ class Report:
     skipped: list = field(default_factory=list)
     problems: list = field(default_factory=list)
     warnings: list = field(default_factory=list)  # (address, text)
+    functions: list = field(default_factory=list)
+    without_code: list = field(default_factory=list)  # (module, qualname) of functions that only return a constant
+    not_understood: int = 0  # calls that create a function, but not clear which
+    modules: list = field(default_factory=list)  # the ones to look at first come first
+    unnamed_modules: int = 0  # stored as bytecode, but the name was not found
+    indicators: list = field(default_factory=list)
     labeled: int = 0
     commented: int = 0
     kept_labels: int = 0
     kept_comments: int = 0
+    named: int = 0
+    kept_functions: int = 0
+    marked: int = 0
     changed: bool = False
 
     def summary(self):
@@ -75,9 +100,33 @@ class Report:
             lines.append(f"loader {self.loader}, {len(self.tables)} tables, {len(self.slots)} slots")
         lines += [f"not labeled: {item.module or 'shared constants'}: {item.reason}" for item in self.skipped]
         lines += [f"problem: {text}" for text in self.problems]
+        counts = Counter(item.certainty for item in self.functions)
+        lines.append("functions: " + (", ".join(f"{count} {certainty}" for certainty, count in sorted(counts.items())) or "none")
+                     + f", {len(self.without_code)} without code of their own, {self.not_understood} not understood")
+        lines += self._module_lines() + self._indicator_lines()
+        lines.append(f"{self.named} functions named, {self.kept_functions} names of others kept, {self.marked} bookmarks")
         lines.append(f"{self.labeled} labels and {self.commented} comments written, "
                      f"{self.kept_labels} names and {self.kept_comments} comments of others kept")
         return "\n".join(lines)
+
+    def _module_lines(self):
+        lines = ["modules, sorted by name only (a program can call its own module like a library):"] if self.modules else []
+        for group in GROUPS:
+            for compiled in (True, False):
+                members = [escape(m.name, backslash=False) + (f" ({m.functions} function{'s' if m.functions > 1 else ''})" if m.functions else "")
+                           for m in self.modules if (m.group, m.compiled) == (group, compiled)]
+                if members:
+                    lines.append(f"  {group}, {'compiled' if compiled else 'bytecode'}, {len(members)}: {', '.join(members)}")
+        if self.unnamed_modules:
+            lines.append(f"  {self.unnamed_modules} module{'s' if self.unnamed_modules > 1 else ''} stored as bytecode without a name")
+        return lines
+
+    def _indicator_lines(self):
+        lines = [f"{len(self.indicators)} URLs, addresses, paths and registry keys, defanged:"] if self.indicators else []
+        lines += [f"  {item.address or 'no address'} {item.kind}: {_mark_text(item)}" for item in self.indicators[:_SHOWN_INDICATORS]]
+        if len(self.indicators) > _SHOWN_INDICATORS:
+            lines.append(f"  ... and {len(self.indicators) - _SHOWN_INDICATORS} more, see the bookmarks")
+        return lines
 
 
 def label_program(program, dry_run=False, monitor=TaskMonitor.DUMMY):
@@ -90,28 +139,8 @@ def label_program(program, dry_run=False, monitor=TaskMonitor.DUMMY):
 # Planning
 
 
-def original_file(program):
-    """The bytes of the imported file, as Ghidra keeps them. None if they are too many."""
-    for stored in program.getMemory().getAllFileBytes():
-        if stored.getSize() < 2 or bytes(b & 0xFF for b in (stored.getOriginalByte(0), stored.getOriginalByte(1))) != b"MZ":
-            continue
-        if stored.getSize() > LIMITS.file_size:
-            return None
-        buffer = jpype.JArray(jpype.JByte)(int(stored.getSize()))
-        stored.getOriginalBytes(0, buffer)
-        return memoryview(buffer).tobytes()
-    return b""
-
-
-def c_strings(data, wanted):
-    """(text, offset) of every wanted text that stands between zero bytes."""
-    for match in re.finditer(rb"(?<![^\0])[^\0]+", data):
-        if match.end() < len(data) and match.group() in wanted:
-            yield match.group(), match.start()
-
-
 def make_plan(program, monitor=TaskMonitor.DUMMY):
-    data = original_file(program)
+    data = original_file(program, LIMITS.file_size)
     if data is None:
         return Report("TOO_LARGE", f"The file is larger than {LIMITS.file_size} bytes.")
     result = analyze(data, str(program.getName()), LIMITS)
@@ -120,21 +149,22 @@ def make_plan(program, monitor=TaskMonitor.DUMMY):
     if result["status"] not in ("OK", "PARTIAL"):
         return report
     report.problems = [_issue_text(issue) for issue in result["issues"]]
-    calls = _Loader(program, data, result, monitor)
+    calls = Loader(program, data, result, monitor)
     if not calls.find():
         report.structure = "LIKELY"
         report.message = f"Nothing was labeled: {calls.problem}"
+        _plan_modules(report, {})
+        _plan_indicators(report, {})
         return report
     report.loader = calls.loader
     _match_names(report, calls)
     tables = _checked_tables(program, report, calls.tables)
-    _plan_slots(report, tables)
+    spaces = namespaces([block["name"] for block in result["blocks"]])
+    _plan_slots(report, tables, spaces)
+    _plan_modules(report, _plan_functions(program, report, calls, tables, spaces, monitor))
+    _plan_indicators(report, tables)
     _plan_warnings(program, report)
     return report
-
-
-def _raw_name(block):
-    return bytes.fromhex(block["name_utf8_hex"]) if "name_utf8_hex" in block else block["name"].encode("utf-8")
 
 
 def _shown(raw):
@@ -146,193 +176,9 @@ def _issue_text(issue):
     return f"{issue['message']} ({issue['code']}{where})"
 
 
-class _Loader:
-    """The function that all modules call with the address of their table and their name."""
-
-    def __init__(self, program, data, result, monitor):
-        self.program, self.data, self.result, self.monitor = program, data, result, monitor
-        self.memory, self.listing = program.getMemory(), program.getListing()
-        self.references = program.getReferenceManager()
-        self.space = program.getAddressFactory().getDefaultAddressSpace()
-        self.name_register = program.getRegister("R8")
-        self.table_register = program.getRegister("RDX")
-        self.loader, self.problem = None, ""
-        self.tables = defaultdict(set)  # raw name -> table addresses, None if unknown
-        self.unnamed = []  # calls whose name could not be read
-        self.only_values = {}  # (function address, register name) -> address or None
-
-    def find(self):
-        names = {_raw_name(block) for block in self.result["blocks"]} - {b""}
-        reached = defaultdict(set)  # function address -> names passed to it
-        for name, text in self._strings(names):
-            for reference in self.references.getReferencesTo(text):
-                call = self._call_after(reference.getFromAddress())
-                if call and self._value(call, self.name_register) == text:
-                    reached[self._target(call)].add(name)
-        if not reached:
-            self.problem = "no call passes a module name. The loader was not found; was the program analyzed?"
-            return False
-        best = max(reached, key=lambda target: len(reached[target]))
-        rivals = [target for target in reached if target != best and len(reached[target]) == len(reached[best])]
-        missed = set().union(*reached.values()) - reached[best]
-        if rivals or missed or len(reached[best]) < min(2, len(names)):
-            self.problem = "module names are passed to more than one function, so the loader is not certain."
-            return False
-        self.loader = best
-        for reference in self.references.getReferencesTo(best):
-            self.monitor.checkCancelled()
-            call = self.listing.getInstructionAt(reference.getFromAddress())
-            if call and reference.getReferenceType().isFlow():
-                self._read_call(call)
-        return True
-
-    def _read_call(self, call):
-        text = self._value(call, self.name_register)
-        name = self._string_at(text) if text else None
-        if name is None:
-            self.unnamed.append(call.getAddress())
-        else:
-            self.tables[name].add(self._value(call, self.table_register))
-
-    def _strings(self, names):
-        """Addresses where one of the names is a complete C string, outside the blob."""
-        start = self.result["blob"]["file_offset"]
-        end = start + self.result["blob"]["size"]
-        for name, offset in c_strings(self.data, names):
-            self.monitor.checkCancelled()
-            if not start <= offset < end:
-                for address in self.memory.locateAddressesForFileOffset(offset):
-                    yield name, address
-
-    def _string_at(self, address):
-        raw = bytearray()
-        try:
-            while len(raw) <= _MAX_NAME:
-                byte = self.memory.getByte(address.add(len(raw))) & 0xFF
-                if not byte:
-                    return bytes(raw)
-                raw.append(byte)
-        except jpype.JException:  # not in memory
-            pass
-        return None
-
-    def _call_after(self, address):
-        """The next direct call that always runs after the instruction at this address."""
-        instruction = self.listing.getInstructionAt(address)
-        for _ in range(_MAX_STEPS):
-            if instruction is None:
-                return None
-            flow, target = instruction.getFlowType(), self._target(instruction)
-            if target and (flow.isCall() or self.program.getFunctionManager().getFunctionAt(target)):
-                return instruction
-            following = target or instruction.getFallThrough()
-            if flow.isCall() or flow.isConditional() or following is None:
-                return None
-            instruction = self.listing.getInstructionAt(following)
-        return None
-
-    @staticmethod
-    def _target(instruction):
-        """Where a direct call or an unconditional jump goes."""
-        flow = instruction.getFlowType()
-        if not (flow.isCall() or flow.isJump() and flow.isUnConditional()) or flow.isComputed():
-            return None
-        flows = instruction.getFlows()
-        return flows[0] if len(flows) == 1 else None
-
-    def _value(self, call, register):
-        """The address that a register holds at a call, if the code shows it beyond doubt.
-
-        Goes back as long as there is only one way to get to an instruction. Where that ends,
-        the value is still certain if the function gives the register only one value.
-        """
-        instruction = call
-        for _ in range(_MAX_STEPS):
-            instruction = self._only_way_to(instruction)
-            if instruction is None:
-                break
-            if instruction.getFlowType().isCall():
-                if str(register.getName()) not in _PRESERVED:
-                    return None
-            elif self._writes(instruction, register):
-                source = self._source(instruction, register)
-                if not isinstance(source, Register):
-                    return source
-                register = source
-        return self._only_value(call, register)
-
-    def _only_way_to(self, instruction):
-        """The one instruction that runs before this one, None if there are more or it is unknown."""
-        address = instruction.getAddress()
-        ways = {reference.getFromAddress(): reference.getReferenceType()
-                for reference in self.references.getReferencesTo(address) if reference.getReferenceType().isFlow()}
-        if self.program.getFunctionManager().getFunctionAt(address) or any(kind.isCall() for kind in ways.values()):
-            return None
-        before = self.listing.getInstructionBefore(address)
-        places = set(ways)
-        if before is not None and before.getFallThrough() == address:
-            places.add(before.getAddress())
-        return self.listing.getInstructionAt(places.pop()) if len(places) == 1 else None
-
-    @staticmethod
-    def _writes(instruction, register):
-        return any(isinstance(item, Register) and item.getBaseRegister() == register
-                   for item in instruction.getResultObjects())
-
-    def _source(self, instruction, register):
-        """What the instruction puts into the register: an address, a register or None."""
-        if instruction.getNumOperands() != 2 or instruction.getRegister(0) != register:
-            return None
-        source = instruction.getOpObjects(1)
-        if len(source) == 1:
-            mnemonic = str(instruction.getMnemonicString())
-            if mnemonic == "LEA" and isinstance(source[0], Scalar):  # [rip + x], already added up
-                return self.space.getAddress(source[0].getUnsignedValue())
-            if mnemonic == "MOV" and isinstance(source[0], Register):
-                return source[0]
-            if mnemonic == "MOV" and isinstance(source[0], Address):
-                return self._constant_pointer(source[0])
-        return None
-
-    def _constant_pointer(self, address):
-        """The address stored in read-only memory. GCC uses such pointers (".refptr")."""
-        block = self.memory.getBlock(address)
-        if block is None or block.isWrite() or not block.isInitialized():
-            return None
-        try:
-            return self.space.getAddress(self.memory.getLong(address) & 0xFFFF_FFFF_FFFF_FFFF)
-        except jpype.JException:  # not completely in memory
-            return None
-
-    def _only_value(self, call, register):
-        """The one address that a function ever puts into a register that calls preserve."""
-        function = self.program.getFunctionManager().getFunctionContaining(call.getAddress())
-        if function is None or str(register.getName()) not in _PRESERVED:
-            return None
-        key = function.getEntryPoint(), str(register.getName())
-        if key not in self.only_values:
-            values = {self._source(instruction, register)
-                      for instruction in self.listing.getInstructions(function.getBody(), True)
-                      if self._writes(instruction, register) and not self._leaves(instruction)}
-            value = next(iter(values)) if len(values) == 1 else None
-            self.only_values[key] = None if isinstance(value, Register) else value
-        return self.only_values[key]
-
-    def _leaves(self, instruction):
-        """Whether the function ends right after this, so it only restores the register."""
-        for _ in range(_MAX_STEPS):
-            if instruction is None or instruction.getFlowType().isCall():
-                return False
-            if instruction.getFlowType().isTerminal():
-                return True
-            following = instruction.getFallThrough()
-            instruction = self.listing.getInstructionAt(following) if following else None
-        return False
-
-
 def _match_names(report, calls):
     """The loader calls and the blob must name the same modules."""
-    in_blob = [_raw_name(block) for block in report.result["blocks"]]
+    in_blob = [raw_name(block) for block in report.result["blocks"]]
     unknown = [f"The program loads a module {_shown(name)} that is not in the blob."
                for name in sorted(set(calls.tables) - set(in_blob))]
     unloaded = [f"No call loads the block {_shown(name)}." for name in in_blob if name not in calls.tables]
@@ -351,7 +197,7 @@ def _checked_tables(program, report, found):
     """Block number -> table address, for the tables that are beyond doubt."""
     tables, seen = {}, set()
     for number, block in enumerate(report.result["blocks"]):
-        name = _raw_name(block)
+        name = raw_name(block)
         places = found.get(name)
         if not places:
             continue
@@ -397,9 +243,8 @@ def _table_problem(program, places, count):
     return None
 
 
-def _plan_slots(report, tables):
+def _plan_slots(report, tables, spaces):
     blocks = report.result["blocks"]
-    spaces = namespaces([block["name"] for block in blocks])
     for number, table in sorted(tables.items()):
         block = blocks[number]
         names = labels([constant["value"] for constant in block["constants"]])
@@ -408,6 +253,70 @@ def _plan_slots(report, tables):
             report.slots.append(Slot(
                 table.add(POINTER * index), block["name"], spaces[number], index, name,
                 comment(constant["value"], block["name"], index, report.structure, report.integrity, report.status)))
+
+
+def _plan_functions(program, report, calls, tables, spaces, monitor):
+    """Returns the names of the modules that are stored as bytecode, by their index."""
+    finder = FunctionFinder(program, calls.flow, calls, report.result, tables, monitor)
+    # A damaged blob can give a wrong name twice, so nothing is certain then.
+    found = finder.find(certain=report.structure == "CONFIRMED")
+    report.without_code, report.not_understood = finder.without_code, finder.not_understood
+    space = {block["name"]: name for block, name in zip(report.result["blocks"], spaces)}
+    named = [item for item in found if item.name]
+    paths = ["::".join((NAMESPACE, space.get(item.module, "shared"), *item.path, item.name)) for item in named]
+    for item, path in zip(named, unique(paths)):
+        item.path = tuple(path.split("::"))
+    if report.status != "OK":
+        for item in found:
+            item.comment = f"{report.status} RESULT, may be damaged\n{item.comment}"
+    report.functions = found
+    return finder.bytecode_modules()
+
+
+def _plan_modules(report, stored):
+    """All modules. Doubt about a name never removes one, it is counted then."""
+    counts = Counter(item.module for item in report.functions if item.kind != "module")
+    for block in report.result["blocks"]:
+        if block["name"] == ".bytecode":
+            report.unnamed_modules += block["count"] - len(stored)
+        elif block["name"]:
+            report.modules.append(Module(block["name"], *classify(block["name"], True), True, counts[block["name"]]))
+    report.modules += [Module(name, *classify(name, False), False) for name in stored.values()]
+    report.modules.sort(key=lambda m: (_rank(m.name, m.group), not m.compiled, m.name))
+
+
+def _rank(name, group):
+    """The main program first, then what may be the user's, then libraries."""
+    return 0 if name == "__main__" else 1 + (USER_CANDIDATE, "", KNOWN_LIBRARY, STDLIB).index(group)
+
+
+def _plan_indicators(report, tables):
+    found = []
+    for number, block in enumerate(report.result["blocks"]):
+        name = block["name"]
+        group = classify(name, True)[0] if name else ""
+        for constant in block["constants"]:
+            address = tables[number].add(POINTER * constant["index"]) if number in tables else None
+            found += [(_rank(name, group), Indicator(address, name, group in (KNOWN_LIBRARY, STDLIB), kind, text))
+                      for kind, text in find(constant["value"])]
+    found.sort(key=lambda item: item[0])  # stable: the order of the constants stays
+    report.indicators = [item for _, item in found]
+
+
+def _mark_text(item):
+    where = escape(item.module, backslash=False) or "shared constants"
+    return disarm(f"{where}: {defang(item.kind, item.text)}"[:_MARK_LIMIT])
+
+
+def _marks(report):
+    """(address, category) -> text. One slot can hold more than one URL."""
+    marks = {}
+    for item in report.indicators:
+        if item.address is not None:
+            place = item.address, f"{CATEGORY} {item.kind}{' (library)' if item.library else ''}"
+            text = _mark_text(item)
+            marks[place] = f"{marks[place]} | {text}"[:_MARK_LIMIT] if place in marks else text
+    return marks
 
 
 def _plan_warnings(program, report):
@@ -439,7 +348,8 @@ def _plan_warnings(program, report):
 
 def _status_text(report):
     return (f"{report.status}; structure {report.structure}; integrity {report.integrity}; "
-            f"{len(report.slots)} constants in {len(report.tables)} modules")
+            f"{len(report.slots)} constants in {len(report.tables)} modules, "
+            f"{sum(bool(item.name) for item in report.functions)} functions")
 
 
 def write_plan(program, report, monitor=TaskMonitor.DUMMY):
@@ -459,35 +369,59 @@ def write_plan(program, report, monitor=TaskMonitor.DUMMY):
             new_comments.append(slot)
         elif str(text) != slot.comment:
             report.kept_comments += 1
+    new_names, new_notes = [], []
+    for item in report.functions:
+        function = program.getFunctionManager().getFunctionAt(item.address)
+        symbol = function.getSymbol()
+        if item.name and symbol.getSource() == SourceType.DEFAULT:
+            new_names.append((symbol, item))
+        elif item.name and str(symbol.getName(True)) != "::".join(item.path):
+            report.kept_functions += 1
+        text = function.getComment()
+        if text is None:
+            new_notes.append((function, item))
+        elif str(text) != item.comment:
+            report.kept_comments += 1
     marks = program.getBookmarkManager()
-    new_marks = [(address, text) for address, text in report.warnings
-                 if marks.getBookmark(address, BookmarkType.WARNING, CATEGORY) is None]
+    new_marks = [(address, BookmarkType.WARNING, CATEGORY, text) for address, text in report.warnings]
+    new_marks += [(address, BookmarkType.INFO, category, text) for (address, category), text in _marks(report).items()]
+    new_marks = [mark for mark in new_marks if marks.getBookmark(*mark[:3]) is None]
     options = program.getOptions(Program.PROGRAM_INFO)
     status = _status_text(report)
     new_status = str(options.getString(STATUS_OPTION, "")) != status
-    if not (new_labels or new_comments or new_marks or new_status):
+    if not (new_labels or new_comments or new_names or new_notes or new_marks or new_status):
         return
 
-    transaction, done = program.startTransaction("Label Nuitka constants"), False
+    transaction, done = program.startTransaction("Name Nuitka constants and functions"), False
     try:
-        spaces = {}
+        spaces = {(): program.getGlobalNamespace()}
+
+        def space(path):
+            if path not in spaces:
+                spaces[path] = table.getOrCreateNameSpace(space(path[:-1]), path[-1], SourceType.ANALYSIS)
+            return spaces[path]
+
         for slot in new_labels:
             monitor.checkCancelled()
-            if slot.namespace not in spaces:
-                parent = table.getOrCreateNameSpace(program.getGlobalNamespace(), NAMESPACE, SourceType.ANALYSIS)
-                spaces[slot.namespace] = table.getOrCreateNameSpace(parent, slot.namespace, SourceType.ANALYSIS)
-            table.createLabel(slot.address, slot.label, spaces[slot.namespace], SourceType.ANALYSIS)
+            table.createLabel(slot.address, slot.label, space((NAMESPACE, slot.namespace)), SourceType.ANALYSIS)
+        for symbol, item in new_names:
+            monitor.checkCancelled()
+            symbol.setNameAndNamespace(item.path[-1], space(item.path[:-1]), SourceType.ANALYSIS)
+        for function, item in new_notes:
+            function.setComment(item.comment)
         for slot in new_comments:
             monitor.checkCancelled()
             listing.setComment(slot.address, CommentType.REPEATABLE, slot.comment)
-        for address, text in new_marks:
-            marks.setBookmark(address, BookmarkType.WARNING, CATEGORY, text)
+        for mark in new_marks:
+            marks.setBookmark(*mark)
         if new_status:
             _write_status(options, status)
         done = True
     finally:
         program.endTransaction(transaction, done)
-    report.labeled, report.commented, report.changed = len(new_labels), len(new_comments), True
+    report.labeled, report.commented, report.named = len(new_labels), len(new_comments), len(new_names)
+    report.marked = sum(mark[1] == BookmarkType.INFO for mark in new_marks)
+    report.changed = True
 
 
 def _is_ours(symbol, slot):

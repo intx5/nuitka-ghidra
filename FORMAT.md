@@ -258,6 +258,36 @@ analysis to find the slot.
   real code. It is passed to `Nuitka_Generator_New`, `Nuitka_Coroutine_New` or
   `Nuitka_Asyncgen_New`, together with its names.
 
+Arguments of the creating functions, as the programs pass them [W]:
+
+| Function | Arguments |
+|---|---|
+| `Nuitka_Function_New` | code, name, qualname, code object, ... |
+| `Nuitka_Generator_New`, `Nuitka_Asyncgen_New` | code, module, name, qualname, code object, closure, ... |
+| `Nuitka_Coroutine_New` | tstate, code, module, name, qualname, code object, ... |
+
+The code object is a second, separate source for the name:
+
+- 4.4.4: a constant of type code (section 4). It is completed by `USE_CODE_OBJECT(tstate, constant, filename)`.
+- 2.8.10: a variable that is written once, when the module starts, with the result of
+  `makeCodeObject(filename, line, flags, name, qualname, varnames, freevars, argcount, kwonly, posonly)`.
+
+If a program creates only one generator, the body is not an argument [W]. MSVC makes a version of
+`Nuitka_Generator_New` that contains its address. GCC puts the whole function into its only caller.
+
+### Module table
+
+The program has one table with all modules [W]. The start function of a compiled module is
+`modulecode_...` (2.8.10) or `module_code_...` (4.4.4). It loads the constants itself or, in larger
+modules, calls a small function that does.
+
+| | 2.8.10 | 4.4.4 |
+|---|---|---|
+| Size of an entry | 32 bytes | 128 bytes |
+| Name (pointer) | 0 | 0 |
+| Start function, NULL for bytecode and extension modules | 8 | 56 |
+| Index in `.bytecode`, size of the bytecode (two 32 bit numbers) | 16 | 104 |
+
 The C name spells `$` as `$$36$` in 2.8.10 and as `$` in 4.4.4 [L]:
 
 ```

@@ -1,11 +1,16 @@
-# Labels for constants in Ghidra
+# Names, constants and modules in Ghidra
 
-`NuitkaConstants.py` names every constant of a Nuitka program where the program keeps it:
+`NuitkaGhidra.java` names the constants and the compiled functions of a Nuitka program:
 
 ```c
-FUN_1400016d0(DAT_1400ad828, DAT_1400aad48);                       // before
-FUN_1400016d0(DAT_1400ad828, nuitka::__main__::str_render);        // after
+longlong FUN_14000db80(...)                                        // before
+  plVar7 = (longlong *)FUN_140009160(DAT_140548e10,DAT_140546708);
+
+longlong nuitka::shopapp.report::render(...)                       // after
+  plVar7 = (longlong *)FUN_140009160(DAT_140548e10,str_tabulate);
 ```
+
+## Constants
 
 Each slot gets a short label in the namespace of its module (`nuitka::shared` for the constants
 that all modules share) and a repeatable comment with the full value:
@@ -15,21 +20,65 @@ that all modules share) and a repeatable comment with the full value:
 [Nuitka pkg.module #12: tuple, structure CONFIRMED, integrity UNCHECKED]
 ```
 
-It never runs the program and needs no symbols. Function names are not restored yet.
+The script never runs the program and needs no symbols.
+
+## Functions
+
+| Python | Name in Ghidra |
+|---|---|
+| function `run` in module `app` | `nuitka::app::run` |
+| method `Shop.run` | `nuitka::app::Shop::run` |
+| `inner` defined in `run` | `nuitka::app::run::inner` |
+| code of a generator `run` | `nuitka::app::run__generator`, also `__coroutine` and `__async_generator` |
+| code that runs when `app` is imported | `nuitka::app::module_start` |
+
+The comment of the function has its Python signature, its line and how certain the name is. The
+signature in Ghidra is not changed, because compiled functions get their arguments in an array.
+
+- `CONFIRMED`: the call that creates the function and the code object, which is stored apart from
+  it, give the same name. For a module start: the program's table of modules lists this function.
+- `LIKELY`: only one of the two is known, the address is also used in a way that is not
+  understood, or the constants are damaged.
+- `SHARED`: the linker merged functions with the same code. No name would be right, so the function
+  keeps its old one and the comment lists all candidates.
+- If the two names differ, the function keeps its old name and the comment says so.
+
+Functions that only return a constant have no code of their own. The summary counts them.
+
+## Modules
+
+The summary lists every module as `USER_CANDIDATE`, `KNOWN_LIBRARY` or `STDLIB`, also those that
+are stored as bytecode. **This rests on the name only, and a name is no evidence:** a hostile
+program can call its own module `requests`. Use the classes to decide where to look first, never to
+decide that something is harmless. No module is left out. An unknown library is a `USER_CANDIDATE`.
+
+## Bookmarks
+
+URLs, IP addresses, file paths and registry keys in the constants get a bookmark (type `Info`),
+for example in the category `Nuitka URL`. The categories of library modules end in `(library)`. The
+summary shows `__main__` and the other user candidates first. Both show the addresses defanged:
+`hxxp[://]host[.]example`. The comments of the constants have the unchanged value, as text only.
+Nothing is ever contacted. A version number such as `1.2.3.4` looks like an IP address and is
+listed as one. Text that the program puts together or decrypts at run time is not found.
 
 ## Use
 
-1. Start Ghidra with `support/pyghidraRun`. PyGhidra is part of Ghidra 12.
+1. Start Ghidra with `support/pyghidraRun`. PyGhidra is part of Ghidra 12. Do not start it from the
+   folder of this repository: Python could take the folder `ghidra` for Ghidra's own package.
 2. Open the program and let the auto analysis finish.
-3. Add this folder in the Script Manager, keep `core/` next to it, and run `NuitkaConstants.py`.
+3. Add this folder in the Script Manager, keep `core/` next to it, and run `NuitkaGhidra.java`
+   (or `Tools > Nuitka > Analyze` after ticking "In Tool").
 4. The script shows what it found and asks before it changes anything.
+
+`NuitkaGhidra.java` starts `NuitkaAnalysis.py`, which does the work. If Ghidra runs without
+PyGhidra, it changes nothing and explains how to start Ghidra with it.
 
 Without the GUI, give the script the argument `dry-run` or `apply`.
 
 ## What it promises
 
 - One transaction: a single Undo takes everything back. An error leaves nothing behind.
-- Names and comments that are already there always stay. The summary counts them.
+- Names, comments and bookmarks that are already there always stay. The summary counts them.
 - A second run changes nothing.
 - Programs that were not made with Nuitka, onefile programs and unclear versions are not changed.
 - A damaged file is labeled as far as it could be read. Every comment then starts with
@@ -56,7 +105,23 @@ no value was changed, and there is none since Nuitka 4.1.
 
 ## Measured
 
-Ghidra 12.2 with default analysis, Python 3.12. The script got the program without symbols; its
+Functions that have code of their own, by kind. "Not named" are only merged (`SHARED`) functions,
+which have one address for two names.
+
+| | function | method | generator | coroutine | async generator | module start | wrong |
+|---|---|---|---|---|---|---|---|
+| MSVC, 8 samples, 2.8.10 | 111/113 | 19/21 | 12/12 | 8/8 | 2/2 | 15/15 | 0 |
+| MSVC, 8 samples, 4.4.4 | 112/114 | 19/21 | 12/12 | 8/8 | 2/2 | 16/16 | 0 |
+| MinGW64, 2 samples, 2.8.10 | 8/8 | 9/9 | 1/1 | none | none | 2/2 | 0 |
+| MinGW64, 2 samples, 4.4.4 | 8/8 | 9/9 | 1/1 | none | none | 2/2 | 0 |
+
+All names are `CONFIRMED`, except the two MinGW64 generators, which are `LIKELY`. The rules were
+corrected after a first look at the held-out samples: at first both MinGW64 generators and the start
+of the module `tabulate` in `s08_thirdparty` had no name. No sample has a coroutine built with MinGW64.
+
+<!-- httpie -->
+
+The constants: Ghidra 12.2 with default analysis, Python 3.12. The script got the program without symbols; its
 labels were then compared with the table addresses in the PDB (MSVC) or DWARF data (MinGW64) of the
 same build, and the values with Nuitka's own `.const` files.
 
@@ -73,16 +138,16 @@ their own, so they were compared with the build that has them.
 
 Seven ordinary programs (five from Wine, two launchers from pip) stayed exactly as they were.
 
-The largest sample (6.4 MB) takes about half a second for the script. Ghidra's own analysis
-of the same file took 31 seconds. The samples are small; no large real program was measured.
+The largest of these samples (6.4 MB) takes one to two seconds for the script. Ghidra's own analysis of
+the same file took 31 seconds.
 
 ## Tests
 
 The tests need a Python with PyGhidra and pytest, and are skipped otherwise:
 
 ```bash
-GHIDRA_INSTALL_DIR=/opt/ghidra python -m pytest tests/test_ghidra.py
+GHIDRA_INSTALL_DIR=/opt/ghidra python -m pytest tests
 ```
 
-`tests/tools/measure_ghidra.py` makes the table above, `tests/tools/unchanged.py` compares a
-program before and after.
+`tests/tools/measure_functions.py` and `tests/tools/measure_ghidra.py` make the tables above,
+`tests/tools/unchanged.py` compares a program before and after.

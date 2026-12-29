@@ -4,7 +4,8 @@ import re
 
 import pytest
 
-from nuitka_labels.text import COMMENT_LIMIT, comment, labels, literal, namespaces
+from nuitka_labels.text import (COMMENT_LIMIT, comment, comment_text, identifier, labels, literal, namespaces,
+                                signature)
 
 
 def s(value, **more):
@@ -20,7 +21,7 @@ def seq(kind, *items):
 
 
 CODE = {"type": "code", "kind": "function", "name": "run", "qualname": "Outer.run", "line": 52,
-        "varnames": ["self", "n", "tmp"], "argcount": 2, "kwonly": 0, "varargs": False, "varkw": False}
+        "varnames": ["self", "n", "tmp"], "argcount": 2, "kwonly": 0, "posonly": 0, "varargs": False, "varkw": False}
 
 
 @pytest.mark.parametrize(
@@ -104,3 +105,29 @@ def test_text_is_never_html_or_several_lines():
     text = comment(s("<html><img src=x>\r\n\x00\x1b[31m\u2028"), "m", 0, "LIKELY", "UNCHECKED", "OK")
     assert not text.lower().startswith("<html")
     assert text.count("\n") == 1 and text.isascii()
+
+
+@pytest.mark.parametrize("name, expected", [
+    ("run", "run"), ("__init__", "__init__"), ("<lambda>", "lambda"), ("<genexpr>", "genexpr"),
+    ("größe", "gru00f6u00dfe"), ("a::b {@x}", "a__b___x_"), ("", "unnamed"), ("9x", "_9x"),
+])
+def test_identifier(name, expected):
+    assert identifier(name) == expected
+
+
+def test_identifier_is_short():
+    assert len(identifier("x" * 500)) <= 100
+
+
+def test_signature():
+    code = {**CODE, "varnames": ["self", "n", "key", "args", "more", "local"], "kwonly": 1, "varargs": True, "varkw": True}
+    assert signature("Outer.run", code) == "Outer.run(self, n, *args, key, **more)"
+    assert signature("f", {**CODE, "varnames": ["a"], "argcount": 1, "posonly": 1}) == "f(a, /)"
+    assert signature("f", {**CODE, "varnames": ["a", "b"], "argcount": 1, "kwonly": 1}) == "f(a, *, b)"
+    assert signature("f", None) == "f"
+
+
+def test_function_comment_is_harmless_and_short():
+    text = comment_text(["{@url x}\u202e\n"] * 100, "mod{@x}")
+    assert "{@" not in text and "\u202e" not in text and "more" in text
+    assert text.count("\n") <= 21

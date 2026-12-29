@@ -189,9 +189,11 @@ def names_present(names: list[str], data: bytes) -> list[str]:
 
     GCC may append a suffix such as ".constprop.0" to a cloned function.
     """
+    # Every word once, because a large program has thousands of names and a PDB of many MB.
+    words = b"".join(set(re.findall(rb"[A-Za-z0-9_$]+[\0.]", data)))
     found = []
     for name in names:
         raw = name.encode("ascii")
-        if raw + b"\0" in data or raw + b"." in data:
+        if raw + b"\0" in words or raw + b"." in words:
             found.append(name)
     return found
