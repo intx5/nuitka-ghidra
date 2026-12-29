@@ -35,6 +35,8 @@ MSVC_LINK_FLAGS = "/OPT:REF /OPT:ICF"
 
 
 def nuitka_command(sample: str, compiler: str, work: Path) -> list[str]:
+    # Do not add --no-progressbar: with it, every download in 2.8.10 fails with
+    # "NoneType takes no arguments".
     return [
         sys.executable,
         "-m",
@@ -44,7 +46,6 @@ def nuitka_command(sample: str, compiler: str, work: Path) -> list[str]:
         "--msvc=latest" if compiler == "msvc" else "--mingw64",
         "--assume-yes-for-downloads",
         "--disable-ccache",
-        "--no-progressbar",
         f"--output-dir={work}",
         f"--report={work / 'compilation-report.xml'}",
         str(SAMPLES / f"{sample}.py"),
