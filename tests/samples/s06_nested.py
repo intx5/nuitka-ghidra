@@ -43,12 +43,22 @@ def builtin_mix():
     return [int, str, len, range(2, 20, 3), Ellipsis, NotImplemented, ValueError]
 
 
+# These two use no constants, so their machine code is the same and a linker may
+# place both at one address. Then neither name alone is right for that address.
+def unwrap(value):
+    return value
+
+
+def passthrough(value):
+    return value
+
+
 def main():
     print(lookup((("tuple", "key"), 1, 2, 3, 4), SETTINGS))
     print(sorted(str(key) for key in SETTINGS))
     print(len(INDICATORS), REPEATED.count("same"))
     print(choose_mode("rw"), choose_mode("x"))
-    print(slices("abcdefgh"))
+    print(slices("abcdefgh"), unwrap(1), passthrough(2))
     print(len(builtin_mix()))
 
 

@@ -14,8 +14,8 @@ sys.path.insert(0, str(Path(__file__).parent / "tools"))
 import artifact  # noqa: E402
 
 needs_llvm = pytest.mark.skipif(
-    not all(map(shutil.which, ("clang", "lld-link", "llvm-strip"))),
-    reason="needs clang, lld-link and llvm-strip",
+    not all(map(shutil.which, ("clang", "lld-link", "llvm-strip", "llvm-objcopy"))),
+    reason="needs clang and the LLVM tools",
 )
 
 PAYLOAD = b"__main__\0" + struct.pack("<I", 4) + b"\x01\x00n."
@@ -80,8 +80,30 @@ def test_strip_keeps_code_and_a_changed_byte_is_noticed(tmp_path):
         text = next(s for s in pe.sections if s.Name.startswith(b".text"))
         image[text.PointerToRawData] ^= 0xFF
     with pefile.PE(str(exe)) as before, pefile.PE(data=bytes(image)) as after:
-        with pytest.raises(artifact.ArtifactError, match="changed a loaded section"):
+        with pytest.raises(artifact.ArtifactError, match=r"changed in \['.text'\]"):
             artifact.require_same_code(before, after)
+
+
+@needs_llvm
+def test_added_resources_are_not_a_code_change(tmp_path):
+    exe = link(tmp_path, "gnu", 3, "/debug:dwarf")
+    resources = tmp_path / "resources.bin"
+    resources.write_bytes(BLOB)
+    finished = tmp_path / "finished.exe"
+    subprocess.run(
+        [
+            "llvm-objcopy",
+            "--strip-all",
+            f"--add-section=.rsrc={resources}",
+            "--set-section-flags=.rsrc=alloc,data,readonly",
+            str(exe),
+            str(finished),
+        ],
+        check=True,
+    )
+    with pefile.PE(str(exe)) as before, pefile.PE(str(finished)) as after:
+        assert any(s.Name.startswith(b".rsrc") for s in after.sections)
+        artifact.require_same_code(before, after)
 
 
 @needs_llvm

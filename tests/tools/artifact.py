@@ -122,15 +122,22 @@ def loaded_sections(pe: pefile.PE) -> list[dict]:
 
 
 def require_same_code(original: pefile.PE, stripped: pefile.PE) -> list[dict]:
-    """Fail unless stripping left every loaded section and address unchanged."""
-    before, after = loaded_sections(original), loaded_sections(stripped)
+    """Fail unless code and data have the same bytes at the same addresses."""
+
+    def compared(pe: pefile.PE) -> list[dict]:
+        # Nuitka adds resources after stripping. That rewrites .rsrc and may move
+        # .reloc, which comes after it. No symbol points into either of them.
+        return [s for s in loaded_sections(pe) if s["name"] not in (".rsrc", ".reloc")]
+
+    before, after = compared(original), compared(stripped)
     if before != after:
-        raise ArtifactError("stripping changed a loaded section")
+        changed = [s["name"] for s in [*before, *after] if s not in before or s not in after]
+        raise ArtifactError(f"code or data changed in {sorted(set(changed))}")
     for field in ("AddressOfEntryPoint", "ImageBase"):
         if getattr(original.OPTIONAL_HEADER, field) != getattr(
             stripped.OPTIONAL_HEADER, field
         ):
-            raise ArtifactError(f"stripping changed {field}")
+            raise ArtifactError(f"{field} changed")
     return after
 
 

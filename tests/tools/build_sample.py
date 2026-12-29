@@ -6,9 +6,10 @@ One Nuitka run produces both sides:
     <out>/truth/                symbols, generated C code, constants, reports
     <out>/manifest.json         versions, flags, hashes and the checks below
 
-With MSVC the symbols are only in the PDB, so the test file is the linker output
-itself. With MinGW64 the test file is a stripped copy, and every loaded section
-must stay byte-identical. The compiled program is never executed.
+With MSVC the symbols are only in the PDB, so the finished program is the test
+file. With MinGW64 the keep_linked plugin saves the linker output with symbols and
+strips the program before Nuitka finishes it; code and data must stay identical.
+The compiled program is never executed.
 """
 
 from __future__ import annotations
@@ -27,7 +28,8 @@ import pefile
 
 import artifact
 
-SAMPLES = Path(__file__).resolve().parent.parent / "samples"
+TOOLS = Path(__file__).resolve().parent
+SAMPLES = TOOLS.parent / "samples"
 
 # --unstripped passes /DEBUG to the MSVC linker, and /DEBUG silently turns off
 # /OPT:REF and /OPT:ICF. A normal release build has both, so restore them.
@@ -43,7 +45,11 @@ def nuitka_command(sample: str, compiler: str, work: Path) -> list[str]:
         "nuitka",
         "--standalone",
         "--unstripped",
-        "--msvc=latest" if compiler == "msvc" else "--mingw64",
+        *(
+            ["--msvc=latest"]
+            if compiler == "msvc"
+            else ["--mingw64", f"--user-plugin={TOOLS / 'keep_linked.py'}"]
+        ),
         "--assume-yes-for-downloads",
         "--disable-ccache",
         f"--output-dir={work}",
@@ -133,16 +139,11 @@ def split(
         return {"method": "pdb-guid", "guid": in_pdb, "symbols": pdb.name}
 
     unstripped = truth / f"{linked.stem}.unstripped.exe"
-    shutil.copyfile(linked, unstripped)
-    strip = find_tool("strip.exe", report)
-    subprocess.run(
-        [strip, "--strip-all", "-o", str(test_file), str(linked)],
-        check=True,
-        timeout=120,
-    )
+    shutil.copyfile(work / f"{linked.stem}.linked.exe", unstripped)
+    shutil.copyfile(linked, test_file)
     with pefile.PE(str(unstripped)) as before, pefile.PE(str(test_file)) as after:
         artifact.require_same_code(before, after)
-    return {"method": "identical-loaded-sections", "symbols": unstripped.name}
+    return {"method": "identical-code-and-data", "symbols": unstripped.name}
 
 
 def keep_build_inputs(build_dir: Path, truth: Path) -> list[Path]:
