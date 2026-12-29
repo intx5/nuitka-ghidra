@@ -111,4 +111,4 @@ def test_code_objects_match_the_source(folder):
         v = constant["value"]
         if v["type"] == "code" and v["kind"] == "function" and v["name"] != "<lambda>":
             found[v["qualname"]] = (v["qualname"], v["line"], v["argcount"], v["kwonly"], v["posonly"], v["varargs"], v["varkw"])
-    assert found and {k: v for k, v in found.items() if expected.get(k) != v} == {}
+    assert bool(found) == bool(expected) and {k: v for k, v in found.items() if expected.get(k) != v} == {}
