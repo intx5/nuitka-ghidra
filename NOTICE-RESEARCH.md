@@ -49,6 +49,7 @@ Read and tried on 2026-12-30 to recommend one in README.md: tocorator, nuitka-ex
 ## Check for copied code
 
 On 2026-12-30 every run of 14 tokens in this repository was looked up in the sources of Nuitka 2.8.10
-and 4.4.4, nuitka-recover, binuitka and nine other public Nuitka tools. `core/` and `ghidra/` had no
-match. The tests had only common Python phrases, such as the setup of `argparse`. disrobe was not part
+and 4.4.4, nuitka-recover, binuitka and nine other public Nuitka tools. Runs with fewer
+than five different names were ignored. `core/` and `ghidra/` had no match. The tests had only common
+Python phrases, such as the setup of `argparse`. disrobe was not part
 of the check, because it is not opened again.
