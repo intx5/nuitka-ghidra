@@ -1,7 +1,7 @@
 # nuitka_constants
 
 Reads the constants of a Nuitka program and writes them as JSON. Standard library only.
-The program is only read, never run. Tested with Python 3.12.
+The program is only read, never run. The tests pass with Python 3.9 to 3.14.
 
 ```
 cd core
@@ -17,7 +17,7 @@ Exit code: 0 everything was read, 2 read with problems, 1 nothing was read.
 | `OK` | every constant of every block was read |
 | `PARTIAL` | something was damaged or unknown; `issues` says what and where |
 | `AMBIGUOUS` | the format version is not clear; only values that both layouts agree on are given |
-| `ONEFILE` | extract the program first |
+| `ONEFILE` | extract the program first, see [Onefile programs](../README.md#onefile-programs) |
 | `NUITKA_NO_CONSTANTS` | Nuitka, but no readable constants |
 | `NOT_NUITKA`, `NOT_PE`, `UNSUPPORTED`, `TOO_LARGE` | nothing was read |
 

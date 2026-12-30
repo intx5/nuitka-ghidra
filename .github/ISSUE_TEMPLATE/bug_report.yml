@@ -1,0 +1,55 @@
+name: Bug report
+description: Something is wrong, missing or crashes
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Do not attach malware, and do not link to it.** Its SHA-256 is enough. Write addresses that
+        come from a sample defanged, for example `hxxp[://]host[.]example`.
+
+        For a security problem in this tool, do not open an issue. See SECURITY.md.
+  - type: dropdown
+    id: kind
+    attributes:
+      label: What happened
+      options:
+        - A name or value is wrong
+        - A name or value is missing
+        - Error or crash
+        - The program is not recognized
+        - Something else
+    validations:
+      required: true
+  - type: textarea
+    id: details
+    attributes:
+      label: Details
+      description: What you expected and what you got instead. For a wrong name, give the address and why it is wrong.
+    validations:
+      required: true
+  - type: textarea
+    id: output
+    attributes:
+      label: Output of the script
+      description: The summary from the Ghidra console, or the "status", "version" and "issues" parts of the JSON output. Remove what you do not want to publish.
+      render: text
+  - type: input
+    id: versions
+    attributes:
+      label: Versions
+      description: nuitka-ghidra, Ghidra, Python and operating system
+      placeholder: nuitka-ghidra 0.1.0, Ghidra 12.2, Python 3.12, Windows 11
+    validations:
+      required: true
+  - type: input
+    id: program
+    attributes:
+      label: The analyzed program
+      description: SHA-256, and what you know about it, such as the Nuitka and Python versions and the compiler
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Before you send this
+      options:
+        - label: This report contains no malware, no link to it and no secrets.
+          required: true

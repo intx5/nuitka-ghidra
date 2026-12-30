@@ -17,3 +17,6 @@ __pycache__/
 
 # Local assistant session notes
 .remember/
+
+# Release archives
+/dist/

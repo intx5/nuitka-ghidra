@@ -6,7 +6,7 @@
 #   gh workflow run build-samples.yml -f samples='["s01_class"]' \
 #     -f nuitka='["2.8.10","4.4.4"]' -f compiler=msvc
 name: build-samples
-run-name: ${{ inputs.compiler }} ${{ inputs.mode }} ${{ inputs.nuitka }} ${{ inputs.samples }}
+run-name: ${{ inputs.compiler }} ${{ inputs.mode }} py${{ inputs.python }} ${{ inputs.nuitka }} ${{ inputs.samples }}
 
 on:
   workflow_dispatch:
@@ -38,6 +38,14 @@ on:
           - symbols
           - plain
           - onefile
+      python:
+        description: Python version; other versions than the default are added to the artifact name
+        type: choice
+        default: "3.12.10"
+        options:
+          - "3.11.9"
+          - "3.12.10"
+          - "3.13.17"
 
 permissions:
   contents: read
@@ -63,7 +71,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: "3.12.10"
+          python-version: ${{ inputs.python }}
           architecture: x64
       - name: Install pinned packages
         run: |
@@ -74,7 +82,7 @@ jobs:
         run: python tests/tools/build_sample.py --sample "$env:SAMPLE" --compiler "$env:COMPILER" --mode "$env:MODE" --work build/work --out build/out
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: ${{ matrix.sample }}-nuitka-${{ matrix.nuitka }}-${{ inputs.compiler }}${{ inputs.mode != 'symbols' && format('-{0}', inputs.mode) || '' }}
+          name: ${{ matrix.sample }}-nuitka-${{ matrix.nuitka }}-${{ inputs.compiler }}${{ inputs.mode != 'symbols' && format('-{0}', inputs.mode) || '' }}${{ inputs.python != '3.12.10' && format('-py{0}', inputs.python) || '' }}
           path: build/out
           if-no-files-found: error
           retention-days: 7
