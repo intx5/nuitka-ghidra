@@ -115,9 +115,27 @@ which have one address for two names.
 | MinGW64, 2 samples, 2.8.10 | 8/8 | 9/9 | 1/1 | none | none | 2/2 | 0 |
 | MinGW64, 2 samples, 4.4.4 | 8/8 | 9/9 | 1/1 | none | none | 2/2 | 0 |
 
+`s03_async` uses multiprocessing, so Nuitka compiled its main module twice, under two names and at
+different addresses. Its 4 coroutines and 1 async generator therefore count twice.
+
 All names are `CONFIRMED`, except the two MinGW64 generators, which are `LIKELY`. The rules were
 corrected after a first look at the held-out samples: at first both MinGW64 generators and the start
 of the module `tabulate` in `s08_thirdparty` had no name. No sample has a coroutine built with MinGW64.
+
+### Python 3.11 and 3.13
+
+The rows above contain Python 3.12. `s11_versions` joins the samples `s01` to `s09` in one program. It was
+built once with Python 3.11.9 and once with 3.13.17, both with MSVC, after the rules were finished. Both
+Python versions gave the same numbers of functions.
+
+| | function | method | generator | coroutine | async generator | module start | wrong | constants, 3.11 | constants, 3.13 |
+|---|---|---|---|---|---|---|---|---|---|
+| 2.8.10 | 113/116 | 17/19 | 11/11 | 4/4 | 1/1 | 17/17 | 0 | 1,797/1,797 | 1,815/1,815 |
+| 4.4.4 | 114/117 | 17/19 | 11/11 | 4/4 | 1/1 | 18/18 | 0 | 1,634/1,634 | 1,677/1,677 |
+
+In each program one name is `LIKELY`, and five functions have none: four are merged, and
+`s09_tags.type_of_none` is so small that Ghidra did not recognize it as a function. The script does not
+create functions. `s09_tags` was not built for Windows with Python 3.12, so there is no comparison.
 
 ### A larger program
 

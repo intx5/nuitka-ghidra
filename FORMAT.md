@@ -8,8 +8,8 @@ programs, for the two versions this project supports:
 | Commit | `1c471f6faa9038d08dafda9e6ce13c71eb0c90ea` | `9079954ec29f7ee1b6dc2a47f3f75413cb9e8fb4` |
 | License | Apache-2.0 | AGPL-3.0 with a runtime exception |
 
-All builds use Python 3.12. No Nuitka code is copied into this repository. For
-4.x, the source was read only to learn the format.
+All builds use Python 3.12, except four Windows builds with 3.11.9 and 3.13.17. No Nuitka
+code is copied into this repository. For 4.x, the source was read only to learn the format.
 
 ## How sure each statement is
 
@@ -21,7 +21,7 @@ All builds use Python 3.12. No Nuitka code is copied into this repository. For
   compiled as a normal package, both versions, on Linux: 181,301 constants, no
   difference.
 - **UNVERIFIED** read in the source only and never met in a build.
-- **[W]** seen in our 20 Windows x86-64 builds, Python 3.12.10: all 8 samples with
+- **[W]** seen in our first 20 Windows x86-64 builds, Python 3.12.10: all 8 samples with
   MSVC and 2 samples with MinGW64, each with both versions. Section 7 lists the
   compilers.
 
@@ -429,4 +429,5 @@ also guards the end.
 - UNVERIFIED: `e` and `R` in 4.4.4 need a Python version with a builtin `frozendict`, which 3.12
   does not have.
 - ClangCL builds and other values of `NUITKA_RESOURCE_MODE`.
-- Only one Python version was used, 3.12.
+- With Python 3.11.9 and 3.13.17, one program was built per Nuitka version, with MSVC. All its constants
+  were read correctly without a change to the parser. Other Python versions were not tried.

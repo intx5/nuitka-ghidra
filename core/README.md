@@ -53,12 +53,13 @@ Values never lose information:
 ## Measured
 
 Each decoded value was compared with the value that Nuitka wrote to its own `.const` files,
-which are read without unpickling. Python 3.12, Nuitka 2.8.10 and 4.4.4.
+which are read without unpickling. Python 3.12 where nothing else is said, Nuitka 2.8.10 and 4.4.4.
 
 | Builds | Constants | Right |
 |---|---|---|
 | 18 Windows programs used during development (16 with symbols or MinGW64, 2 normal) | 8,579 | all |
 | 4 held-out Windows programs, measured once: `s08_thirdparty`, MinGW64 `s06_nested` | 3,252 | all |
+| `s11_versions` (`s01` to `s09` in one program), Windows, Python 3.11.9 and 3.13.17 | 6,923 | all |
 | `s01_class` and `s09_tags` with Nuitka 4.0.8 and 4.1.3, local Linux builds in a test PE | 1,718 | all |
 | `s09_tags` and about 490 standard library modules, local Linux builds in a test PE | 181,301 | all |
 

@@ -135,12 +135,16 @@ build, and the constants with the files that Nuitka itself wrote.
 | 8 small samples, MSVC, Nuitka 4.4.4 | 169 of 173 | 4,566 of 4,566 | 0 |
 | 2 small samples, MinGW64, Nuitka 2.8.10 | 20 of 20 | 895 of 895 | 0 |
 | 2 small samples, MinGW64, Nuitka 4.4.4 | 20 of 20 | 940 of 940 | 0 |
+| 9 small samples in one program, Python 3.11 and 3.13, MSVC, Nuitka 2.8.10 | 326 of 336 | 3,612 of 3,612 | 0 |
+| The same, Nuitka 4.4.4 | 330 of 340 | 3,311 of 3,311 | 0 |
 | HTTPie 3.2.4, MSVC, Nuitka 2.8.10 | 1,951 of 1,971 | 26,791 of 26,791 | 0 |
 | HTTPie 3.2.4, MSVC, Nuitka 4.4.4 | 1,952 of 1,972 | 24,321 of 24,321 | 0 |
 
 "Functions" are functions, methods, generators, coroutines and module starts that have code of their
-own. The missing ones share their code or the call that creates them with another function, so no single
-name would be right.
+own. Almost all missing ones share their code or the call that creates them with another function, so no
+single name would be right. In each of the four programs with Python 3.11 or 3.13, one more has no name
+because Ghidra did not recognize that very small function. Its sample was not built for Windows with
+Python 3.12, so this says nothing about the Python version.
 
 - 184 damaged programs caused no crash, no wrong address and no wrong name marked `CONFIRMED`.
 - 7 ordinary programs that were not made with Nuitka stayed exactly as they were.
@@ -152,10 +156,11 @@ name would be right.
 
 - **HTTPie was built incomplete.** pip, setuptools and the lexers of Pygments were left out to shorten
   the build.
-- **Coroutines were not measured with MinGW64.** No sample has them. With MSVC there were only 8
-  coroutines and 2 async generators per version.
-- **All of these programs contain Python 3.12.** For Python 3.11 and 3.13, only the decoding of the
-  constants was compared with Nuitka's files so far: 4,978 of 4,978 were right.
+- **Coroutines were not measured with MinGW64.** No sample has them. With MSVC there is one
+  sample with 4 coroutines and an async generator. Nuitka compiled it into the program twice, because it
+  uses multiprocessing, so the table counts them twice.
+- **Python 3.11 and 3.13 were measured with small samples and MSVC only.** Everything else contains
+  Python 3.12. Other versions were not tried.
 - All samples are harmless programs that we compiled. No real malware was analyzed.
 - Some rules were corrected after a first look at the two samples that were kept back for a final test,
   so those two are no independent test any more. HTTPie was built after that and measured once.
@@ -167,6 +172,7 @@ name would be right.
 | | Supported | Not supported |
 |---|---|---|
 | Nuitka | 2.8.10 and 4.4.4 | Commercial. Other versions may work but were not measured in Ghidra |
+| Python in the program | 3.11, 3.12 and 3.13 | Other versions were not tried |
 | Program | Windows PE, x86-64, standalone | Linux, macOS, ARM, 32 bit, compiled modules (`.pyd`) |
 | Compiler | MSVC, MinGW64 | ClangCL was not tested |
 | Ghidra | 12.2 with PyGhidra | Ghidra without PyGhidra |
