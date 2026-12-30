@@ -76,6 +76,9 @@ PyGhidra, it changes nothing and explains how to start Ghidra with it.
 
 Without the GUI, give the script the argument `dry-run` or `apply`.
 
+All numbers below come from runs without the GUI. In the GUI it was tried by hand with one sample program:
+the menu entry, answering No, keeping an existing name, Undo and the message without PyGhidra worked.
+
 ## What it promises
 
 - One transaction: a single Undo takes everything back. An error leaves nothing behind.

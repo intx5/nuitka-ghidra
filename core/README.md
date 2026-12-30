@@ -17,7 +17,7 @@ Exit code: 0 everything was read, 2 read with problems, 1 nothing was read.
 | `OK` | every constant of every block was read |
 | `PARTIAL` | something was damaged or unknown; `issues` says what and where |
 | `AMBIGUOUS` | the format version is not clear; only values that both layouts agree on are given |
-| `ONEFILE` | extract the program first, see [Onefile programs](../README.md#onefile-programs) |
+| `ONEFILE` | extract the program first, see [docs/ONEFILE.md](../docs/ONEFILE.md) |
 | `NUITKA_NO_CONSTANTS` | Nuitka, but no readable constants |
 | `NOT_NUITKA`, `NOT_PE`, `UNSUPPORTED`, `TOO_LARGE` | nothing was read |
 

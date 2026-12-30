@@ -1,6 +1,16 @@
 # Changelog
 
-## 0.1.0 (not released yet)
+## 0.1.1 (2026-12-30)
+
+Only the documents changed. The code is the same as in 0.1.0.
+
+- Ghidra's GUI was tried by hand with one sample program: the menu entry, answering No to the question before
+  changes, keeping an existing name, Undo and the message for a Ghidra without PyGhidra worked. The documents
+  of 0.1.0 say that the GUI was not tested.
+- README.md starts with the main result and two pictures, links to the releases and names the menu entry.
+- The commands for onefile programs moved to `docs/ONEFILE.md`, which is part of the zip.
+
+## 0.1.0 (2026-12-30)
 
 First version, for Windows x86-64 programs made with Nuitka 2.8.10 or 4.4.4 and
 Python 3.11, 3.12 or 3.13.

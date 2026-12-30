@@ -3,12 +3,24 @@
 Makes Windows programs that were compiled with Nuitka readable in Ghidra: it decodes their constants
 and gives constants, functions and modules their Python names back.
 
+In HTTPie it named 99% of the functions that have code of their own, with no wrong name. Windows x64, Nuitka
+2.8.10 and 4.4.4. [All results](#measured)
+
+**Before**, Ghidra alone:
+
+![Ghidra's decompiler shows the function FUN_14000db80 with addresses such as DAT_140546708](docs/images/before.png)
+
+**After**, the same lines with this script:
+
+![The function is now called render, and the addresses are str_tabulate, tuple_headers_tablefmt and str_APP_NAME](docs/images/after.png)
+
 It is meant for malware analysis and other defensive work. The program is only read, never run. The
 aim is a readable decompiler view, not the Python source.
 
-## Before and after
+## What it adds
 
-`render(rows)` from one of our test programs, Nuitka 4.4.4, MSVC, no symbols. Shortened.
+The pictures show a function from one of our test programs, made with Nuitka 4.4.4 and MSVC, without symbols.
+Its source is:
 
 ```python
 def render(rows):
@@ -16,28 +28,12 @@ def render(rows):
     return APP_NAME + "\n" + table
 ```
 
-Ghidra alone:
-
-```c
-longlong FUN_14000db80(longlong param_1,undefined8 param_2,undefined8 *param_3)
-
-  uVar14 = FUN_140081a80(param_1,DAT_1405466c0,DAT_1405466b0);
-  plVar7 = (longlong *)FUN_140009160(DAT_140548e10,DAT_140546708);
-  FUN_140095960(param_1,lVar12,&local_res20,DAT_1405466c8 + 0x18,DAT_1405466d0);
-  plVar8 = (longlong *)FUN_140009160(DAT_140548e10,DAT_140546728);
-```
-
-With this script:
+The script also writes a comment above the function:
 
 ```c
 /* render(rows)
    [Nuitka shopapp.report, function, line 8, name CONFIRMED] */
 longlong nuitka::shopapp.report::render(longlong param_1,undefined8 param_2,undefined8 *param_3)
-
-  uVar14 = FUN_140081a80(param_1,code_render,DAT_1405466b0);
-  plVar7 = (longlong *)FUN_140009160(DAT_140548e10,str_tabulate);
-  FUN_140095960(param_1,lVar12,&local_res20,tuple_item_price_github + 0x18,tuple_headers_tablefmt);
-  plVar8 = (longlong *)FUN_140009160(DAT_140548e10,str_APP_NAME);
 ```
 
 The full value of a constant is in its comment. The functions of Nuitka and Python themselves, such as
@@ -53,14 +49,18 @@ You need:
 - **Ghidra 12.2.** PyGhidra is part of it. Other versions were not tested.
 - **A 64-bit JDK, version 25 or newer**, as [Ghidra 12.2 requires](https://github.com/NationalSecurityAgency/ghidra/blob/Ghidra_12.2_build/GhidraDocs/GettingStarted.md#minimum-requirements).
   We tested with JDK 27.
-- **Python 3.9 to 3.15**, the versions that PyGhidra supports. We tested the script in Ghidra with 3.12.
+- **Python 3.9 to 3.15**, the versions that PyGhidra supports. We tested the
+  script in Ghidra with 3.12, and by hand in the GUI with 3.14.
 
 Then:
 
-1. Unpack `nuitka-ghidra-0.1.0.zip` anywhere. Keep its folders `core` and `ghidra` next to each other.
+1. Download `nuitka-ghidra-0.1.1.zip` from [Releases](https://github.com/intx5/nuitka-ghidra/releases) and
+   unpack it anywhere. Keep its folders `core` and `ghidra` next to each other.
 2. Start Ghidra with `support/pyghidraRun` (Windows: `support\pyghidraRun.bat`), from another folder than
    the one you unpacked.
 3. Open the Script Manager, click **Manage Script Directories** and add the unpacked folder `ghidra`.
+   Select the folder itself, not a file in it.
+4. In the Script Manager, tick **In Tool** for `NuitkaGhidra.java`, category Nuitka. This adds the menu entry.
 
 This tool needs no other packages.
 
@@ -68,7 +68,7 @@ This tool needs no other packages.
 
 1. If the program is a onefile program, [extract it first](#onefile-programs).
 2. Import the program into Ghidra and let the auto analysis finish.
-3. Run `NuitkaGhidra.java` in the Script Manager, category Nuitka.
+3. Choose **Tools > Nuitka > Analyze**, or run `NuitkaGhidra.java` in the Script Manager.
 4. Read what it found. It asks before it changes anything, and one Undo takes everything back.
 
 Names and comments that are already there always stay.
@@ -76,7 +76,7 @@ Names and comments that are already there always stay.
 Without the GUI, with `dry-run` instead of `apply` to change nothing:
 
 ```bash
-support/pyghidraRun --headless PROJECT_FOLDER PROJECT_NAME -import program.exe -scriptPath /path/to/nuitka-ghidra-0.1.0/ghidra -postScript NuitkaGhidra.java apply
+support/pyghidraRun --headless PROJECT_FOLDER PROJECT_NAME -import program.exe -scriptPath /path/to/nuitka-ghidra-0.1.1/ghidra -postScript NuitkaGhidra.java apply
 ```
 
 The constants alone, as JSON and without Ghidra:
@@ -88,58 +88,14 @@ cd core && python -m nuitka_constants program.exe -o constants.json
 ## Onefile programs
 
 A onefile program is a small loader with the real program packed inside. This tool recognizes it but
-does not unpack it. These tools by other authors do, without running it. We read the code that is used
-here and tried it on one onefile program per version.
+does not unpack it. Two tools by other authors do, without running it: tocorator for Nuitka 2.8.10 and the
+onefile part of nuitka-decompiler for 4.4.4. [docs/ONEFILE.md](docs/ONEFILE.md) has the commands, with the
+exact versions that we read and tried.
 
-| Made with | Tool | Our result |
-|---|---|---|
-| Nuitka 2.8.10 | [tocorator](https://github.com/DimaReverse/tocorator/tree/3852d830854e9b014de3a3df7582f2528e0ecbb4), commit `3852d83`, MIT | all 6 files |
-| Nuitka 4.4.4 | [nuitka-decompiler](https://github.com/Gisnsl/nuitka-decompiler/tree/141a029d0aa1f98d96d511563953eb0248480377), commit `141a029`, MIT, its onefile part only | all 6 files |
-
-Each tool opens only the version in its row. The constants of both extracted programs were the same as
-in a normal build of the same source. If you do not know the version, try both.
-
-The commands below install exactly these commits. We did not read or try newer ones.
-
-Nuitka 2.8.10:
-
-```bash
-git clone https://github.com/DimaReverse/tocorator
-```
-
-```bash
-git -C tocorator checkout --detach 3852d830854e9b014de3a3df7582f2528e0ecbb4
-```
-
-```bash
-pip install zstandard==0.26.0 pefile==2024.8.26
-```
-
-```bash
-python tocorator/nuitka_onefile_extractor.py program.exe -o extracted
-```
-
-It also writes `RUN_APP.pyw`. **Do not open that file: it starts the extracted program.**
-
-Nuitka 4.4.4:
-
-```bash
-pip install "nuitka-decompiler[onefile] @ git+https://github.com/Gisnsl/nuitka-decompiler@141a029d0aa1f98d96d511563953eb0248480377"
-```
-
-```bash
-python -c "import sys, pathlib; from nuitka_decompiler.onefile import unpack_onefile as u; r = u(pathlib.Path(sys.argv[1]).read_bytes(), sys.argv[2]); print(*r['written'], *r['errors'], sep='\n')" program.exe extracted
-```
-
-Do not use the command `nuitka-decompiler` on malware for this. It also decodes embedded bytecode with
-Python's `marshal`, which is not safe with hostile data.
-
-Then import the extracted `.dll` or `.exe` that has the name of the program. In our samples it is a DLL.
-
-[nuitka-extractor](https://github.com/extremecoders-re/nuitka-extractor) (commit `a0a50f9`) did not work
-on our samples: it wrote damaged files for 2.8.10 and found nothing in 4.4.4.
-
-Extract malware only in a virtual machine without network.
+- **Never open the file `RUN_APP.pyw` that tocorator writes. It starts the extracted program.**
+- **Do not use the command `nuitka-decompiler` on malware.** It decodes embedded bytecode with Python's
+  `marshal`, which is not safe with hostile data. docs/ONEFILE.md shows how to use only the onefile part.
+- Extract malware only in a virtual machine without network.
 
 ## Measured
 
@@ -182,8 +138,9 @@ Python 3.12, so this says nothing about the Python version.
 - Some rules were corrected after a first look at the two samples that were kept back for a final test,
   so those two are no independent test any more. HTTPie was built after that and measured once.
 - How often the likely origin of a module is right was not measured.
-- **Ghidra's GUI was not tested.** All runs were headless. The menu entry, the question before changes and
-  the message for a Ghidra without PyGhidra were not tried in a window.
+- **Ghidra's GUI was tried by hand with one sample program only**, on Linux. The menu entry, answering No to
+  the question before changes, keeping an existing name, Undo and the message for a Ghidra without PyGhidra
+  worked. All numbers above come from runs without the GUI.
 
 ## Made with AI, checked against the compiler
 
