@@ -63,7 +63,8 @@ listed as one. Text that the program puts together or decrypts at run time is no
 
 ## Use
 
-1. Start Ghidra with `support/pyghidraRun`. PyGhidra is part of Ghidra 12. Do not start it from the
+1. Start Ghidra with `support/pyghidraRun`. PyGhidra is part of Ghidra 12.2,
+   which needs JDK 25 or newer. Do not start it from the
    folder of this repository: Python could take the folder `ghidra` for Ghidra's own package.
 2. Open the program and let the auto analysis finish.
 3. Add this folder in the Script Manager, keep `core/` next to it, and run `NuitkaGhidra.java`

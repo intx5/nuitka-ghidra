@@ -43,8 +43,8 @@ It has no license, so nothing from it is used.
 
 ## Tools that extract onefile programs
 
-Read and tried on 2026-12-30 to recommend one in README.md: tocorator, nuitka-extractor and the file
-`onefile.py` of nuitka-decompiler, all MIT. No code was copied, and this project does not unpack.
+Read and tried on 2026-12-30 to recommend one in README.md: tocorator (`3852d83`),
+nuitka-extractor (`a0a50f9`) and the file `onefile.py` of nuitka-decompiler (`141a029`), all MIT. No code was copied, and this project does not unpack.
 
 ## Check for copied code
 

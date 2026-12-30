@@ -48,14 +48,21 @@ paths and registry keys. [ghidra/README.md](ghidra/README.md) describes everythi
 
 ## Install
 
-You need Ghidra 12 with PyGhidra, which is part of it. Tested with Ghidra 12.2 only.
+You need:
+
+- **Ghidra 12.2.** PyGhidra is part of it. Other versions were not tested.
+- **A 64-bit JDK, version 25 or newer**, as [Ghidra 12.2 requires](https://github.com/NationalSecurityAgency/ghidra/blob/Ghidra_12.2_build/GhidraDocs/GettingStarted.md#minimum-requirements).
+  We tested with JDK 27.
+- **Python 3.9 to 3.15**, the versions that PyGhidra supports. We tested the script in Ghidra with 3.12.
+
+Then:
 
 1. Unpack `nuitka-ghidra-0.1.0.zip` anywhere. Keep its folders `core` and `ghidra` next to each other.
 2. Start Ghidra with `support/pyghidraRun` (Windows: `support\pyghidraRun.bat`), from another folder than
    the one you unpacked.
 3. Open the Script Manager, click **Manage Script Directories** and add the unpacked folder `ghidra`.
 
-No other packages are needed.
+This tool needs no other packages.
 
 ## Use
 
@@ -86,20 +93,30 @@ here and tried it on one onefile program per version.
 
 | Made with | Tool | Our result |
 |---|---|---|
-| Nuitka 2.8.10 | [tocorator](https://github.com/DimaReverse/tocorator), commit `3852d83`, MIT | all 6 files |
-| Nuitka 4.4.4 | [nuitka-decompiler](https://github.com/Gisnsl/nuitka-decompiler) 1.0.1, MIT, its onefile part only | all 6 files |
+| Nuitka 2.8.10 | [tocorator](https://github.com/DimaReverse/tocorator/tree/3852d830854e9b014de3a3df7582f2528e0ecbb4), commit `3852d83`, MIT | all 6 files |
+| Nuitka 4.4.4 | [nuitka-decompiler](https://github.com/Gisnsl/nuitka-decompiler/tree/141a029d0aa1f98d96d511563953eb0248480377), commit `141a029`, MIT, its onefile part only | all 6 files |
 
 Each tool opens only the version in its row. The constants of both extracted programs were the same as
 in a normal build of the same source. If you do not know the version, try both.
 
-Nuitka 2.8.10, in a copy of the tocorator repository:
+The commands below install exactly these commits. We did not read or try newer ones.
+
+Nuitka 2.8.10:
 
 ```bash
-pip install zstandard pefile
+git clone https://github.com/DimaReverse/tocorator
 ```
 
 ```bash
-python nuitka_onefile_extractor.py program.exe -o extracted
+git -C tocorator checkout --detach 3852d830854e9b014de3a3df7582f2528e0ecbb4
+```
+
+```bash
+pip install zstandard==0.26.0 pefile==2024.8.26
+```
+
+```bash
+python tocorator/nuitka_onefile_extractor.py program.exe -o extracted
 ```
 
 It also writes `RUN_APP.pyw`. **Do not open that file: it starts the extracted program.**
@@ -107,7 +124,7 @@ It also writes `RUN_APP.pyw`. **Do not open that file: it starts the extracted p
 Nuitka 4.4.4:
 
 ```bash
-pip install "nuitka-decompiler[onefile]==1.0.1"
+pip install "nuitka-decompiler[onefile] @ git+https://github.com/Gisnsl/nuitka-decompiler@141a029d0aa1f98d96d511563953eb0248480377"
 ```
 
 ```bash
@@ -165,7 +182,24 @@ Python 3.12, so this says nothing about the Python version.
 - Some rules were corrected after a first look at the two samples that were kept back for a final test,
   so those two are no independent test any more. HTTPie was built after that and measured once.
 - How often the likely origin of a module is right was not measured.
-- The message for a Ghidra without PyGhidra was tested without the GUI only.
+- **Ghidra's GUI was not tested.** All runs were headless. The menu entry, the question before changes and
+  the message for a Ghidra without PyGhidra were not tried in a window.
+
+## Made with AI, checked against the compiler
+
+An AI model, Claude by Anthropic, wrote most of the code, the tests and these documents. A person set the
+goals and the safety rules and approved each stage. There was no independent review of the code.
+
+So the results do not rest on what the AI says about its own work:
+
+- The right answers come from the compiler and from Nuitka: the symbols (PDB or DWARF) of the same build,
+  and the constant files that Nuitka wrote. The script never sees them.
+- Every name, address and value is compared one by one. Misses are counted and listed above.
+- Damaged programs and programs made without Nuitka are part of the tests.
+- You can repeat it. The samples, the build workflow and the measuring scripts are in this repository.
+
+This shows how well it works on our samples. It does not prove that it is right on yours, so check names
+that matter.
 
 ## Supported
 
