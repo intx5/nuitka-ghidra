@@ -54,7 +54,7 @@ jobs:
   build:
     name: ${{ matrix.sample }} ${{ matrix.nuitka }} ${{ inputs.compiler }}
     runs-on: windows-2022
-    timeout-minutes: ${{ matrix.sample == 's10_httpie' && 60 || 30 }}
+    timeout-minutes: ${{ matrix.sample == 's10_httpie' && 60 || 15 }}
     strategy:
       fail-fast: false
       matrix:
