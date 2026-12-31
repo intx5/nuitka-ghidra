@@ -45,6 +45,9 @@ signature in Ghidra is not changed, because compiled functions get their argumen
 
 Functions that only return a constant have no code of their own. The summary counts them.
 
+Ghidra does not recognize some very small functions. The script creates such a function if its name is
+`CONFIRMED` and its code belongs to no other function. If you put a label there, it leaves the place alone.
+
 ## Modules
 
 The summary lists every module as `USER_CANDIDATE`, `KNOWN_LIBRARY` or `STDLIB`, also those that
@@ -78,6 +81,7 @@ Without the GUI, give the script the argument `dry-run` or `apply`.
 
 All numbers below come from runs without the GUI. In the GUI it was tried by hand with one sample program:
 the menu entry, answering No, keeping an existing name, Undo and the message without PyGhidra worked.
+With a second one, a function that Ghidra did not recognize was created, and one Undo took it back.
 
 ## What it promises
 
@@ -134,12 +138,12 @@ Python versions gave the same numbers of functions.
 
 | | function | method | generator | coroutine | async generator | module start | wrong | constants, 3.11 | constants, 3.13 |
 |---|---|---|---|---|---|---|---|---|---|
-| 2.8.10 | 113/116 | 17/19 | 11/11 | 4/4 | 1/1 | 17/17 | 0 | 1,797/1,797 | 1,815/1,815 |
-| 4.4.4 | 114/117 | 17/19 | 11/11 | 4/4 | 1/1 | 18/18 | 0 | 1,634/1,634 | 1,677/1,677 |
+| 2.8.10 | 114/116 | 17/19 | 11/11 | 4/4 | 1/1 | 17/17 | 0 | 1,797/1,797 | 1,815/1,815 |
+| 4.4.4 | 115/117 | 17/19 | 11/11 | 4/4 | 1/1 | 18/18 | 0 | 1,634/1,634 | 1,677/1,677 |
 
-In each program one name is `LIKELY`, and five functions have none: four are merged, and
-`s09_tags.type_of_none` is so small that Ghidra did not recognize it as a function. The script does not
-create functions. `s09_tags` was not built for Windows with Python 3.12, so there is no comparison.
+In each program one name is `LIKELY`, and four functions have none because they are merged.
+`s09_tags.type_of_none` is so small that Ghidra did not recognize it as a function, so the script created
+it. The first measurement was made before the script could do that, and this function had no name.
 
 ### A larger program
 

@@ -123,6 +123,116 @@ def test_undo_dry_run_and_second_run(opened):  # noqa: F811
     assert state(program) == before
 
 
+def forget(program, number):
+    """Leaves the code of a function, but no function, as Ghidra does with very small ones."""
+    transaction = program.startTransaction("forget")
+    program.getFunctionManager().removeFunction(function(program, number).getEntryPoint())
+    program.endTransaction(transaction, True)
+    assert function(program, number) is None
+
+
+def test_function_that_ghidra_did_not_recognize_is_created(opened):  # noqa: F811
+    program = program_with(opened, RUN, TICK, TICK_BODY, ("body", 4, *TICK_BODY[2:]))
+    size = function(program, 1).getBody().getNumAddresses()
+    for number in (1, 2):
+        forget(program, number)
+    report = run(program)
+    assert name(program, 1) == "nuitka::__main__::tick"
+    assert name(program, 2).startswith("nuitka::__main__::tick__generator")
+    assert comment(program, 1) == "tick(n)\n[Nuitka __main__, function, line 9, name CONFIRMED]"
+    assert function(program, 1).getBody().getNumAddresses() == size
+    assert (report.named, report.created, report.not_understood) == (4, 2, 0)
+    assert "4 functions named, 2 of them created" in report.summary()
+
+
+def test_creating_call_is_only_known_from_a_recognized_function(opened):  # noqa: F811
+    program = program_with(opened, RUN, TICK, TICK_BODY)
+    forget(program, 2)
+    assert run(program).created == 0 and function(program, 2) is None
+
+
+def test_one_undo_takes_back_a_created_function(opened):  # noqa: F811
+    """Also if the auto analysis gets the chance to look at the new function, as in the GUI."""
+    from ghidra.app.plugin.core.analysis import AutoAnalysisManager
+    from ghidra.util.task import TaskMonitor
+    program = program_with(opened, RUN, TICK)
+    forget(program, 1)
+    before = state(program)
+    assert run(program, dry_run=True).created == 0 and state(program) == before
+    run(program)
+    after = state(program)
+    AutoAnalysisManager.getAnalysisManager(program).startAnalysis(TaskMonitor.DUMMY)
+    assert state(program) == after and str(program.getUndoName()) == "Name Nuitka constants and functions"
+    assert not run(program).changed and state(program) == after
+    program.undo()
+    assert state(program) == before
+
+
+@pytest.mark.parametrize("creations", [
+    [("function", 1, AT["tick"], None, None)],  # nothing confirms the name
+    [("function", 1, AT["twin"], None, AT["code run"])],  # the code object says something else
+    [TICK, ("function", 1, AT["twin"], None, AT["code twin"])],  # which of the two?
+])
+def test_doubt_creates_no_function(opened, creations):  # noqa: F811
+    program = program_with(opened, RUN, *creations)
+    forget(program, 1)
+    report = run(program)
+    assert function(program, 1) is None and name(program, 0).endswith("::run")
+    assert (report.named, report.created, report.not_understood) == (1, 0, len(creations))
+
+
+def test_other_use_of_the_address_creates_no_function(opened):  # noqa: F811
+    def more(relative, code, data_rva):
+        creating([RUN, TICK])(relative, code, data_rva)
+        relative(b"\x48\x8d\x0d", body(1))
+        code.extend(b"\x31\xd2\x45\x31\xc0")
+        relative(b"\xe8", body(10))
+
+    program = opened(loading_program(CHAIN, CALLS, more=more)[0])
+    forget(program, 1)
+    report = run(program)
+    assert (report.named, report.created, report.not_understood) == (1, 0, 1) and function(program, 1) is None
+
+
+def test_uncertain_structure_creates_no_function(opened):  # noqa: F811
+    program = opened(loading_program(CHAIN, [*CALLS, ("lost_module", 0x200, 0)], more=creating([RUN, TICK]))[0])
+    forget(program, 1)
+    report = run(program)
+    assert report.structure == "LIKELY" and name(program, 0).endswith("::run")
+    assert report.created == 0 and function(program, 1) is None
+
+
+def test_code_inside_another_function_stays_there(opened):  # noqa: F811
+    from ghidra.program.model.address import AddressSet
+    program = program_with(opened, RUN, TICK)
+    end = function(program, 1).getBody().getMaxAddress()
+    forget(program, 1)
+    outer = function(program, 0)
+    transaction = program.startTransaction("user")
+    outer.setBody(AddressSet(outer.getEntryPoint(), end))
+    program.endTransaction(transaction, True)
+    assert run(program).created == 0
+    assert function(program, 1) is None and function(program, 0).getBody().getMaxAddress().equals(end)
+
+
+def test_label_and_comment_of_the_user_stay_without_a_function(opened):  # noqa: F811
+    from ghidra.program.model.listing import CommentType
+    from ghidra.program.model.symbol import SourceType
+    program = program_with(opened, RUN, TICK, INNER)
+    places = [function(program, number).getEntryPoint() for number in (1, 3)]
+    for number in (1, 3):
+        forget(program, number)
+    transaction = program.startTransaction("user")
+    program.getSymbolTable().createLabel(places[0], "mine", SourceType.USER_DEFINED)
+    program.getListing().setComment(places[1], CommentType.PLATE, "my note")
+    program.endTransaction(transaction, True)
+    report = run(program)
+    assert function(program, 1) is None
+    assert [str(s.getName()) for s in program.getSymbolTable().getSymbols(places[0])] == ["mine"]
+    assert name(program, 3).endswith("::inner") and comment(program, 3) == "my note"
+    assert (report.created, report.kept_functions, report.kept_comments) == (1, 1, 1)
+
+
 def test_name_that_the_code_object_denies_is_not_used(opened):  # noqa: F811
     program = program_with(opened, ("function", 0, AT["twin"], None, AT["code run"]), TICK)
     run(program)
@@ -204,7 +314,8 @@ def test_module_start_needs_the_table_of_modules(opened):  # noqa: F811
     assert entry.getComment() is None or "module start" not in str(entry.getComment())
 
 
-@pytest.mark.parametrize("name", ["s03_async-nuitka-2.8.10-msvc", "s01_class-nuitka-4.4.4-mingw64"])
+@pytest.mark.parametrize("name", ["s03_async-nuitka-2.8.10-msvc", "s01_class-nuitka-4.4.4-mingw64",
+                                  "s11_versions-nuitka-4.4.4-msvc-py3.13.17"])
 def test_real_build_against_its_symbols(tmp_path, name):  # noqa: F811
     from measure_functions import compare, measure
     if not (ARTIFACTS / name).is_dir():

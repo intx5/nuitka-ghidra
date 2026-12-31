@@ -108,16 +108,14 @@ build, and the constants with the files that Nuitka itself wrote.
 | 8 small samples, MSVC, Nuitka 4.4.4 | 169 of 173 | 4,566 of 4,566 | 0 |
 | 2 small samples, MinGW64, Nuitka 2.8.10 | 20 of 20 | 895 of 895 | 0 |
 | 2 small samples, MinGW64, Nuitka 4.4.4 | 20 of 20 | 940 of 940 | 0 |
-| 9 small samples in one program, Python 3.11 and 3.13, MSVC, Nuitka 2.8.10 | 326 of 336 | 3,612 of 3,612 | 0 |
-| The same, Nuitka 4.4.4 | 330 of 340 | 3,311 of 3,311 | 0 |
+| 9 small samples in one program, Python 3.11 and 3.13, MSVC, Nuitka 2.8.10 | 328 of 336 | 3,612 of 3,612 | 0 |
+| The same, Nuitka 4.4.4 | 332 of 340 | 3,311 of 3,311 | 0 |
 | HTTPie 3.2.4, MSVC, Nuitka 2.8.10 | 1,951 of 1,971 | 26,791 of 26,791 | 0 |
 | HTTPie 3.2.4, MSVC, Nuitka 4.4.4 | 1,952 of 1,972 | 24,321 of 24,321 | 0 |
 
 "Functions" are functions, methods, generators, coroutines and module starts that have code of their
 own. Almost all missing ones share their code or the call that creates them with another function, so no
-single name would be right. In each of the four programs with Python 3.11 or 3.13, one more has no name
-because Ghidra did not recognize that very small function. Its sample was not built for Windows with
-Python 3.12, so this says nothing about the Python version.
+single name would be right.
 
 - 184 damaged programs caused no crash, no wrong address and no wrong name marked `CONFIRMED`.
 - 7 ordinary programs that were not made with Nuitka stayed exactly as they were.
@@ -138,9 +136,10 @@ Python 3.12, so this says nothing about the Python version.
 - Some rules were corrected after a first look at the two samples that were kept back for a final test,
   so those two are no independent test any more. HTTPie was built after that and measured once.
 - How often the likely origin of a module is right was not measured.
-- **Ghidra's GUI was tried by hand with one sample program only**, on Linux. The menu entry, answering No to
-  the question before changes, keeping an existing name, Undo and the message for a Ghidra without PyGhidra
-  worked. All numbers above come from runs without the GUI.
+- **Ghidra's GUI was tried with two sample programs only**, on Linux. With the first, the menu entry, answering
+  No to the question before changes, keeping an existing name, Undo and the message for a Ghidra without
+  PyGhidra worked. With the second, creating a function and one Undo worked. All numbers above come from runs
+  without the GUI.
 
 ## Made with AI, checked against the compiler
 

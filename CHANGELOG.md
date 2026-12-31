@@ -1,5 +1,10 @@
 # Changelog
 
+## Not released yet
+
+- Very small compiled functions that Ghidra did not recognize as functions are now created and named, if the
+  name is `CONFIRMED`. The question before changes and the summary say how many. One Undo removes them, too.
+
 ## 0.1.1 (2026-12-30)
 
 Only the documents changed. The code is the same as in 0.1.0.

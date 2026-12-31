@@ -7,6 +7,8 @@ transaction. Whatever is in doubt is left alone and reported. No symbols are nee
 from collections import Counter
 from dataclasses import dataclass, field
 
+import jpype
+from ghidra.app.plugin.core.analysis import AnalysisWorker, AutoAnalysisManager
 from ghidra.program.model.listing import BookmarkType, CommentType, Program
 from ghidra.program.model.symbol import SourceType
 from ghidra.util.task import TaskMonitor
@@ -87,6 +89,7 @@ class Report:
     kept_labels: int = 0
     kept_comments: int = 0
     named: int = 0
+    created: int = 0  # functions that Ghidra did not recognize; they are named, too
     kept_functions: int = 0
     marked: int = 0
     changed: bool = False
@@ -104,7 +107,8 @@ class Report:
         lines.append("functions: " + (", ".join(f"{count} {certainty}" for certainty, count in sorted(counts.items())) or "none")
                      + f", {len(self.without_code)} without code of their own, {self.not_understood} not understood")
         lines += self._module_lines() + self._indicator_lines()
-        lines.append(f"{self.named} functions named, {self.kept_functions} names of others kept, {self.marked} bookmarks")
+        lines.append(f"{self.named} functions named, {self.created} of them created, "
+                     f"{self.kept_functions} names of others kept, {self.marked} bookmarks")
         lines.append(f"{self.labeled} labels and {self.commented} comments written, "
                      f"{self.kept_labels} names and {self.kept_comments} comments of others kept")
         return "\n".join(lines)
@@ -369,17 +373,23 @@ def write_plan(program, report, monitor=TaskMonitor.DUMMY):
             new_comments.append(slot)
         elif str(text) != slot.comment:
             report.kept_comments += 1
-    new_names, new_notes = [], []
+    functions = program.getFunctionManager()
+    new_functions, new_names, new_notes = [], [], []
     for item in report.functions:
-        function = program.getFunctionManager().getFunctionAt(item.address)
-        symbol = function.getSymbol()
-        if item.name and symbol.getSource() == SourceType.DEFAULT:
-            new_names.append((symbol, item))
+        function = functions.getFunctionAt(item.address)
+        symbol = function.getSymbol() if function else table.getPrimarySymbol(item.address)
+        if function is None and symbol is not None and symbol.getSource() != SourceType.DEFAULT:
+            report.kept_functions += 1  # a label of the user
+            continue
+        if function is None:
+            new_functions.append(item)
+        if item.name and (function is None or symbol.getSource() == SourceType.DEFAULT):
+            new_names.append(item)
         elif item.name and str(symbol.getName(True)) != "::".join(item.path):
             report.kept_functions += 1
-        text = function.getComment()
+        text = listing.getComment(CommentType.PLATE, item.address)
         if text is None:
-            new_notes.append((function, item))
+            new_notes.append(item)
         elif str(text) != item.comment:
             report.kept_comments += 1
     marks = program.getBookmarkManager()
@@ -392,8 +402,7 @@ def write_plan(program, report, monitor=TaskMonitor.DUMMY):
     if not (new_labels or new_comments or new_names or new_notes or new_marks or new_status):
         return
 
-    transaction, done = program.startTransaction("Name Nuitka constants and functions"), False
-    try:
+    def write():
         spaces = {(): program.getGlobalNamespace()}
 
         def space(path):
@@ -404,11 +413,14 @@ def write_plan(program, report, monitor=TaskMonitor.DUMMY):
         for slot in new_labels:
             monitor.checkCancelled()
             table.createLabel(slot.address, slot.label, space((NAMESPACE, slot.namespace)), SourceType.ANALYSIS)
-        for symbol, item in new_names:
+        for item in new_functions:
+            functions.createFunction(None, item.address, item.body, SourceType.DEFAULT)
+        for item in new_names:
             monitor.checkCancelled()
-            symbol.setNameAndNamespace(item.path[-1], space(item.path[:-1]), SourceType.ANALYSIS)
-        for function, item in new_notes:
-            function.setComment(item.comment)
+            functions.getFunctionAt(item.address).getSymbol().setNameAndNamespace(
+                item.path[-1], space(item.path[:-1]), SourceType.ANALYSIS)
+        for item in new_notes:
+            listing.setComment(item.address, CommentType.PLATE, item.comment)
         for slot in new_comments:
             monitor.checkCancelled()
             listing.setComment(slot.address, CommentType.REPEATABLE, slot.comment)
@@ -416,12 +428,30 @@ def write_plan(program, report, monitor=TaskMonitor.DUMMY):
             marks.setBookmark(*mark)
         if new_status:
             _write_status(options, status)
+
+    transaction, done = program.startTransaction("Name Nuitka constants and functions"), False
+    try:
+        if new_functions:
+            _without_analysis(program, write, monitor)
+        else:
+            write()
         done = True
     finally:
         program.endTransaction(transaction, done)
-    report.labeled, report.commented, report.named = len(new_labels), len(new_comments), len(new_names)
+    report.labeled, report.commented = len(new_labels), len(new_comments)
+    report.named, report.created = len(new_names), len(new_functions)
     report.marked = sum(mark[1] == BookmarkType.INFO for mark in new_marks)
     report.changed = True
+
+
+def _without_analysis(program, write, monitor):
+    """In the GUI, a new function starts the auto analysis, which would need an Undo of its own."""
+    def callback(*_):
+        write()
+        return True
+
+    worker = jpype.JProxy(AnalysisWorker, dict={"analysisWorkerCallback": callback, "getWorkerName": lambda: "Nuitka"})
+    AutoAnalysisManager.getAnalysisManager(program).scheduleWorker(worker, None, False, monitor)
 
 
 def _is_ours(symbol, slot):

@@ -45,9 +45,12 @@ def main():
     elif report.slots:
         warning = "" if report.status == "OK" else f"{report.status} RESULT: some constants may be missing or damaged.\n\n"
         named = sum(bool(function.name) for function in report.functions)
+        missing = sum(function.body is not None for function in report.functions)
+        create = (f" and create {missing} function{'s' if missing > 1 else ''} that Ghidra did not recognize"
+                  if missing else "")
         question = (f"{warning}{len(report.slots)} constants, {named} functions and {len(report.indicators)} URLs, addresses, "
                     f"paths and registry keys in {len(report.tables)} modules, structure {report.structure}, integrity "
-                    f"{report.integrity}.\n\nWrite names, comments and bookmarks?")
+                    f"{report.integrity}.\n\nWrite names, comments and bookmarks{create}?")
         if arguments == ["apply"] or not isRunningHeadless() and askYesNo("Nuitka", question):
             write_plan(currentProgram, report, monitor)
     print(report.summary())

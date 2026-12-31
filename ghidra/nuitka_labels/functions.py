@@ -13,6 +13,8 @@ from dataclasses import dataclass
 
 import jpype
 
+from ghidra.app.cmd.function import CreateFunctionCmd
+
 from .modules import classify
 from .text import comment_text, identifier, signature
 
@@ -49,6 +51,7 @@ class FunctionName:
     name: str  # empty if the function gets no name
     comment: str
     kind: str
+    body: object = None  # the code of a function that Ghidra did not recognize; it must be created
 
 
 class FunctionFinder:
@@ -64,6 +67,7 @@ class FunctionFinder:
         self.created = defaultdict(list)  # function address -> Python
         self.unclear = defaultdict(int)  # function address -> other uses of the address
         self.without_code = []
+        self.unrecognized = {}  # function address -> its code, if Ghidra has no function there
         self.not_understood = 0  # calls of the creating functions
 
     def find(self, certain):
@@ -77,16 +81,12 @@ class FunctionFinder:
         for function in self.functions.getFunctions(True):
             self.monitor.checkCancelled()
             entry = function.getEntryPoint()
-            for reference in self.references.getReferencesTo(entry):
-                if reference.getReferenceType().isFlow():
-                    continue
-                call = self._creating_call(reference.getFromAddress())
-                shape = call and self._shape(call, entry.getOffset())
+            for call, shape, place in self._uses(entry):
                 if shape:
                     creators[self.loader.target(call)].append((call, shape))
-                elif call is not None:
+                else:
                     self.unclear[entry] += 1
-                    others[entry].add(self._function_start(self.listing.getInstructionAt(reference.getFromAddress())))
+                    others[entry].add(place)
         for creator, calls in creators.items():
             # Other functions can get a function and a text, too. Only the creating ones get a
             # code object that confirms the name.
@@ -99,12 +99,26 @@ class FunctionFinder:
                 if call is not None and reference.getReferenceType().isFlow():
                     self._read(call, next(iter(shapes)) if len(shapes) == 1 else None)
         self._read_specialized(others)
+        self._drop_doubtful()
         found = [self._judge(entry, pythons) for entry, pythons in self.created.items()]
         found += self._module_starts()
         found.sort(key=lambda item: item.address)
         return found
 
     # The calls
+
+    def _uses(self, entry):
+        """(call, shape, function) for all code that takes the address of a function.
+
+        Without a call, both are false. The shape is empty if the call does not create a function.
+        """
+        for reference in self.references.getReferencesTo(entry):
+            if reference.getReferenceType().isFlow():
+                continue
+            call = self._creating_call(reference.getFromAddress())
+            if call is not None:
+                place = self._function_start(self.listing.getInstructionAt(reference.getFromAddress()))
+                yield call, call and self._shape(call, entry.getOffset()), place
 
     def _creating_call(self, address):
         """The call after an instruction that takes the address of a function; None if it is data."""
@@ -149,7 +163,8 @@ class FunctionFinder:
         code = self.flow.argument(call, _PLACES[position])
         entry = self.flow.address(code[1]) if code and code[0] == "num" and code[1] else None
         python = None
-        if code and code[0] == "num" and (entry is None or self.functions.getFunctionAt(entry)):
+        if code and code[0] == "num" and (
+                entry is None or self.functions.getFunctionAt(entry) or self._is_unrecognized(entry)):
             python = self._python(call, position + distance, distance == 2)
         if python is None:
             self.not_understood += 1
@@ -158,6 +173,28 @@ class FunctionFinder:
                 self.without_code.append((python.module, python.qualname))
         elif python not in self.created[entry]:
             self.created[entry].append(python)
+
+    def _is_unrecognized(self, entry):
+        """Whether there is code that belongs to no function, as Ghidra leaves very small functions."""
+        if entry not in self.unrecognized:
+            if self.listing.getInstructionAt(entry) is None or self.functions.getFunctionContaining(entry):
+                return False
+            body = CreateFunctionCmd.getFunctionBody(self.program, entry, self.monitor)
+            if (self.functions.getFunctionsOverlapping(body).hasNext()
+                    or any(body.intersects(other) for other in self.unrecognized.values())):
+                return False
+            self.unrecognized[entry] = body
+        return True
+
+    def _drop_doubtful(self):
+        """A function is only created if its name is beyond doubt."""
+        for entry in self.unrecognized:
+            pythons = self.created.pop(entry, [])
+            self.unclear[entry] = sum(not shape for _, shape, _ in self._uses(entry))
+            if pythons and self._judge(entry, pythons).certainty == "CONFIRMED":
+                self.created[entry] = pythons
+            else:
+                self.not_understood += len(pythons)
 
     def _read_specialized(self, others):
         """Bodies that are not created by a call with their address.
@@ -313,7 +350,8 @@ class FunctionFinder:
         *outer, _ = first.qualname.split(".")
         path = tuple(identifier(part) for part in outer if part != "<locals>")
         return FunctionName(entry, certainty, first.module, path, identifier(first.name) + body,
-                            comment_text(lines, f"{first.module}, {what}, {line}name {certainty}"), first.kind)
+                            comment_text(lines, f"{first.module}, {what}, {line}name {certainty}"), first.kind,
+                            self.unrecognized.get(entry))
 
     def _find_homes(self):
         """The function that loads the constants of a module is its start function."""
