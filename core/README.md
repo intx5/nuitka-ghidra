@@ -17,7 +17,7 @@ Exit code: 0 everything was read, 2 read with problems, 1 nothing was read.
 | `OK` | every constant of every block was read |
 | `PARTIAL` | something was damaged or unknown; `issues` says what and where |
 | `AMBIGUOUS` | the format version is not clear; only values that both layouts agree on are given |
-| `ONEFILE` | extract the program first, see [docs/ONEFILE.md](../docs/ONEFILE.md) |
+| `ONEFILE` | extract the program first, see [Onefile programs](#onefile-programs) |
 | `NUITKA_NO_CONSTANTS` | Nuitka, but no readable constants |
 | `NOT_NUITKA`, `NOT_PE`, `UNSUPPORTED`, `TOO_LARGE` | nothing was read |
 
@@ -49,6 +49,23 @@ Values never lose information:
 | bytes, bytearray | `hex` |
 | text that is not valid Unicode | `value` for reading, `utf8_hex` with the exact bytes, `lossy: true` |
 | embedded file or bytecode | `size`, `data_offset` and `sha256`; the data stays in the file |
+
+## Onefile programs
+
+```
+python -m nuitka_constants.onefile program.exe -o NEW_FOLDER
+```
+
+This writes the files inside a onefile program to a new folder. Nothing is run. Most of these programs need
+Python 3.14 or the package `zstandard`; it is the only optional package here. Names that are not safe are
+not written, and there are limits for the number and size of files and for memory.
+[docs/ONEFILE.md](../docs/ONEFILE.md) has the details.
+
+10,000 damaged versions of the two real onefile programs, some packed again from their files, gave no
+crash, no slow case and nothing outside the folder. Without checksums, which is the default, about 38 %
+of the changes inside the compressed data gave a wrong file with the status `OK`. In the 4,000 cases
+with checksums, which we added ourselves, this never happened. A changed letter in a file name is never
+noticed.
 
 ## Measured
 

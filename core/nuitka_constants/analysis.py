@@ -166,8 +166,8 @@ class _Analysis:
         marker = _ONEFILE_MARKER
         if (payload and self.data[payload[0]:payload[0] + 3] in (b"KAX", b"KAY")) or any(
                 marker.encode(encoding) in self.data for encoding in ("ascii", "utf-16-le")):
-            return self.finish("ONEFILE", "This is a Nuitka onefile program. Extract its content first "
-                                          "and analyze the program inside.")
+            return self.finish("ONEFILE", "This is a Nuitka onefile program. Extract its content first, with "
+                                          "python -m nuitka_constants.onefile, and analyze the program inside.")
         if sum(marker in self.data for marker in _PROGRAM_MARKERS) >= 2:
             return self.finish("NUITKA_NO_CONSTANTS", "Looks like a Nuitka program, but no readable constants were found.")
         return self.finish("NOT_NUITKA", "No sign of Nuitka in this file.")

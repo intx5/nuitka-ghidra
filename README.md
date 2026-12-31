@@ -87,15 +87,18 @@ cd core && python -m nuitka_constants program.exe -o constants.json
 
 ## Onefile programs
 
-A onefile program is a small loader with the real program packed inside. This tool recognizes it but
-does not unpack it. Two tools by other authors do, without running it: tocorator for Nuitka 2.8.10 and the
-onefile part of nuitka-decompiler for 4.4.4. [docs/ONEFILE.md](docs/ONEFILE.md) has the commands, with the
-exact versions that we read and tried.
+A onefile program is a small loader with the real program packed inside. Extract it first, without running it:
 
-- **Never open the file `RUN_APP.pyw` that tocorator writes. It starts the extracted program.**
-- **Do not use the command `nuitka-decompiler` on malware.** It decodes embedded bytecode with Python's
-  `marshal`, which is not safe with hostile data. docs/ONEFILE.md shows how to use only the onefile part.
-- Extract malware only in a virtual machine without network.
+```bash
+cd core && python -m nuitka_constants.onefile program.exe -o NEW_FOLDER
+```
+
+Then import the extracted `.dll` or `.exe` that is first in the list. This needs Python 3.14 or the package
+`zstandard`. It was tried on one real onefile program per Nuitka version. By default, Nuitka stores no checksums, so
+damage inside such a program may not be noticed. [docs/ONEFILE.md](docs/ONEFILE.md) has the details.
+
+**The extracted files are the malware itself.** Extract them only in a virtual machine without network, and
+never open them.
 
 ## Measured
 
@@ -106,8 +109,8 @@ build, and the constants with the files that Nuitka itself wrote.
 |---|---|---|---|
 | 8 small samples, MSVC, Nuitka 2.8.10 | 167 of 171 | 4,538 of 4,538 | 0 |
 | 8 small samples, MSVC, Nuitka 4.4.4 | 169 of 173 | 4,566 of 4,566 | 0 |
-| 2 small samples, MinGW64, Nuitka 2.8.10 | 20 of 20 | 895 of 895 | 0 |
-| 2 small samples, MinGW64, Nuitka 4.4.4 | 20 of 20 | 940 of 940 | 0 |
+| 3 small samples, MinGW64, Nuitka 2.8.10 | 50 of 50 | 1,552 of 1,552 | 0 |
+| 3 small samples, MinGW64, Nuitka 4.4.4 | 52 of 52 | 1,593 of 1,593 | 0 |
 | 9 small samples in one program, Python 3.11 and 3.13, MSVC, Nuitka 2.8.10 | 328 of 336 | 3,612 of 3,612 | 0 |
 | The same, Nuitka 4.4.4 | 332 of 340 | 3,311 of 3,311 | 0 |
 | HTTPie 3.2.4, MSVC, Nuitka 2.8.10 | 1,951 of 1,971 | 26,791 of 26,791 | 0 |
@@ -127,9 +130,11 @@ single name would be right.
 
 - **HTTPie was built incomplete.** pip, setuptools and the lexers of Pygments were left out to shorten
   the build.
-- **Coroutines were not measured with MinGW64.** No sample has them. With MSVC there is one
-  sample with 4 coroutines and an async generator. Nuitka compiled it into the program twice, because it
-  uses multiprocessing, so the table counts them twice.
+- **The rules for MinGW64 rest on three small samples.** The third, the only one with coroutines, showed serious gaps
+  at first: 3 of 30 functions got a name with Nuitka 2.8.10, and the script stopped with an error with 4.4.4. The
+  rules were corrected on these two programs, so their numbers above are no independent test.
+- Only one sample has coroutines (4) and an async generator. Nuitka compiled it into the program twice, because it
+  uses multiprocessing, so the tables count them twice.
 - **Python 3.11 and 3.13 were measured with small samples and MSVC only.** Everything else contains
   Python 3.12. Other versions were not tried.
 - All samples are harmless programs that we compiled. No real malware was analyzed.
@@ -178,7 +183,7 @@ be the version inside the program.
 - Modules are sorted into user, library and standard library by name only. Use this to decide where to
   look first, never to decide that something is harmless.
 - Since Nuitka 4.1 the constants have no checksum. A value that was changed in the file cannot be noticed.
-- Protected or packed programs must be unpacked first.
+- Other protected or packed programs must be unpacked first.
 
 ## Safety
 

@@ -28,5 +28,5 @@ A wrong name marked `LIKELY` and a missing name are normal bugs.
 - It makes no network connections. Addresses in its summary and its bookmarks are written defanged.
   Comments of constants show them unchanged, as plain text.
 
-It does not protect you from problems in Ghidra itself or in programs that unpack onefile files. Analyze
+It does not protect you from problems in Ghidra itself or in other programs that unpack onefile files. Analyze
 malware in a virtual machine without network.

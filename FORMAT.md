@@ -416,15 +416,60 @@ Neither is a valid block there: an all-zero start gives a block of size 0, and a
 has at least 3 bytes. Other data could still look like a block by chance, so check 3
 also guards the end.
 
-## 9. Open points
+## 9. Onefile programs
+
+A onefile program is a loader with the files of the real program behind each other. One real program per
+version was built, with MSVC, Python 3.12.10 and default settings [W]. The rest was read in the source.
+All numbers are little-endian. All names are UTF-16 with a 16-bit zero at the end, with `\` between folders.
+
+| | 2.8.10 | 4.4.4 |
+|---|---|---|
+| Place | resource `RT_RCDATA` (10), id 27 [W] | COFF object in `.rdata`, 16-byte aligned [W] |
+| Start | `KAY` with zstd [W], `KAX` without [S] | `u64 table size`, `u64 body size` [W] |
+| List of files | before the content of each file, inside the zstd stream [W] | one table, never compressed [W] |
+| Compression | one zstd stream for everything after the 3 letters [W] | one zstd stream, the body [W] |
+| End | an empty name [W] | flag 4 in the last entry of the table [W] |
+| After the end | zero bytes up to a multiple of 8, then `u64` size of all bytes before it [W] | the same [W] |
+
+One file in 2.8.10, and one entry of the table in 4.4.4, where the body has only the contents in the same order:
+
+```
+2.8.10   name, u64 size, [u32 crc32], content
+4.4.4    u32 flags, [u32 crc32], u64 size, name
+```
+
+- The CRC-32 of the content is there only if the program keeps its files between runs [S]. By default it
+  does not, and both real programs have none [W]. A checksum of 0 is stored as 1 [S].
+- **Nothing says if there are checksums.** The program itself is the first file [W], so in 2.8.10 its PE header
+  shows where the content starts. In 4.4.4 only one of the two readings ends exactly at the end of the table.
+- The zstd streams have no checksum and no content size, and need a window of 2^27 bytes [W].
+- Flags in 4.4.4: 1 executable, 2 symbolic link with its target after the name, 4 last entry [S]. The loader
+  for Windows stops at a link [S]. In the real program only 4 is used, once [W].
+- 4.4.4 has no sign at the start of the payload. It is found by its two sizes, a table that ends exactly
+  where the first one says, and the total size after it. In 30 normal programs nothing looks like this [W].
+- 4.4.4 can also put the payload behind the last section, for very large programs or with
+  `--onefile-resource-mode=overlay` [S].
+
+The real programs hold 6 files each: the program as a DLL, `python312.dll`, two `.pyd` files and two
+runtime DLLs. The constants of the extracted DLL are the same as in a normal build of the same source, 461 in
+2.8.10 and 482 in 4.4.4, and the whole blob is equal byte for byte [W]. The other 5 files have the right PE
+checksum, which their makers stored [W].
+
+Without checksums, a changed byte inside a file cannot be noticed if the stream can still be read. In 2.8.10
+a wrong size can also move the start of the next name to the end of a file [W].
+
+UNVERIFIED, tested only with payloads that our tests make from this description: no compression, checksums,
+and a payload behind the sections. Not supported: `--onefile-as-archive` of 2.8.10, which compresses each file
+alone, and debug builds of 4.4.4, which start with `KAYKAY!` [S].
+
+Without compression, the constants of the program inside can be read without unpacking. This too was
+tried only with payloads that we made.
+
+## 10. Open points
 
 - UNVERIFIED: `M` with other values than 0 and 6, the code flag 0x20000 and the future
   flags other than annotations, and the tag `C` of 2.8.10, which its default settings
   never write. The parser reads the first two and stops at the last.
-- One real onefile program per version was built, and both are recognized [W]. With 2.8.10
-  the payload is the resource RCDATA 27 and starts with `KAY`. With 4.4.4 there is no such
-  resource, the payload is in `.rdata`; the sign is the text `NUITKA_ONEFILE_PARENT`. None of
-  our normal programs has these signs [W].
 - A changed letter inside a 4.4.4 blob cannot be noticed, because nothing checks it.
 - UNVERIFIED: `e` and `R` in 4.4.4 need a Python version with a builtin `frozendict`, which 3.12
   does not have.

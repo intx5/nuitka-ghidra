@@ -44,7 +44,10 @@ It has no license, so nothing from it is used.
 ## Tools that extract onefile programs
 
 Read and tried on 2026-12-30 to recommend one in docs/ONEFILE.md: tocorator (`3852d83`),
-nuitka-extractor (`a0a50f9`) and the file `onefile.py` of nuitka-decompiler (`141a029`), all MIT. No code was copied, and this project does not unpack.
+nuitka-extractor (`a0a50f9`) and the file `onefile.py` of nuitka-decompiler (`141a029`), all MIT. No code was copied.
+
+This project got its own unpacker on 2026-12-31. It was written from the format that the source of Nuitka shows
+and from our two onefile programs. The code of these tools was not opened again for it.
 
 ## Check for copied code
 
@@ -53,3 +56,6 @@ and 4.4.4, nuitka-recover, binuitka and nine other public Nuitka tools. Runs wit
 than five different names were ignored. `core/` and `ghidra/` had no match. The tests had only common
 Python phrases, such as the setup of `argparse`. disrobe was not part
 of the check, because it is not opened again.
+
+On 2026-12-31 the new unpacker and the changed parts of `ghidra/` and their tests were compared in the same way
+with the two versions of Nuitka only. There was no match.

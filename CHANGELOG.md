@@ -2,8 +2,13 @@
 
 ## Not released yet
 
-- Very small compiled functions that Ghidra did not recognize as functions are now created and named, if the
+- Programs made with MinGW64: in our first one with coroutines, 0.1.1 named only 3 of 30 functions with Nuitka
+  2.8.10 and stopped with an error with 4.4.4. Both programs are now named completely.
+- Compiled functions and module starts that Ghidra did not recognize as functions are now created and named, if the
   name is `CONFIRMED`. The question before changes and the summary say how many. One Undo removes them, too.
+- Onefile programs of Nuitka 2.8.10 and 4.4.4 can be extracted without running them:
+  `python -m nuitka_constants.onefile program.exe -o NEW_FOLDER`. This needs Python 3.14 or the package
+  `zstandard`.
 
 ## 0.1.1 (2026-12-30)
 
