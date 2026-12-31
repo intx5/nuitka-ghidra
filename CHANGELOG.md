@@ -1,6 +1,6 @@
 # Changelog
 
-## Not released yet
+## 0.1.2 (2026-12-31)
 
 - Programs made with MinGW64: in our first one with coroutines, 0.1.1 named only 3 of 30 functions with Nuitka
   2.8.10 and stopped with an error with 4.4.4. Both programs are now named completely.

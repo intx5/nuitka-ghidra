@@ -38,7 +38,7 @@ body:
     attributes:
       label: Versions
       description: nuitka-ghidra, Ghidra, Python and operating system
-      placeholder: nuitka-ghidra 0.1.0, Ghidra 12.2, Python 3.12, Windows 11
+      placeholder: nuitka-ghidra 0.1.2, Ghidra 12.2, Python 3.12, Windows 11
     validations:
       required: true
   - type: input

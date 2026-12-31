@@ -54,7 +54,7 @@ You need:
 
 Then:
 
-1. Download `nuitka-ghidra-0.1.1.zip` from [Releases](https://github.com/intx5/nuitka-ghidra/releases) and
+1. Download `nuitka-ghidra-0.1.2.zip` from [Releases](https://github.com/intx5/nuitka-ghidra/releases) and
    unpack it anywhere. Keep its folders `core` and `ghidra` next to each other.
 2. Start Ghidra with `support/pyghidraRun` (Windows: `support\pyghidraRun.bat`), from another folder than
    the one you unpacked.
@@ -62,7 +62,7 @@ Then:
    Select the folder itself, not a file in it.
 4. In the Script Manager, tick **In Tool** for `NuitkaGhidra.java`, category Nuitka. This adds the menu entry.
 
-This tool needs no other packages.
+This tool needs no other packages, except `zstandard` to extract onefile programs with Python older than 3.14.
 
 ## Use
 
@@ -76,7 +76,7 @@ Names and comments that are already there always stay.
 Without the GUI, with `dry-run` instead of `apply` to change nothing:
 
 ```bash
-support/pyghidraRun --headless PROJECT_FOLDER PROJECT_NAME -import program.exe -scriptPath /path/to/nuitka-ghidra-0.1.1/ghidra -postScript NuitkaGhidra.java apply
+support/pyghidraRun --headless PROJECT_FOLDER PROJECT_NAME -import program.exe -scriptPath /path/to/nuitka-ghidra-0.1.2/ghidra -postScript NuitkaGhidra.java apply
 ```
 
 The constants alone, as JSON and without Ghidra:
