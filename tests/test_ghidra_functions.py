@@ -3,7 +3,7 @@
 import pytest
 
 from ghidra_env import state
-from makepe import ONLY_BODY, block, body, creating, inlined, loading_program, other_function
+from makepe import ONLY_BODY, block, body, creating, inlined, loading_program, making_code, other_function
 from test_ghidra import ARTIFACTS, BYTECODE, ghidra_started, opened, run  # noqa: F401  (fixtures)
 
 SLOTS = {
@@ -20,6 +20,7 @@ SLOTS = {
     "code twin": b"C\xc0\x01atwin\0\x14T\x01wq\x01",
     "hostile": b"u{@url x}\xe2\x80\xaef\0",
     "code hostile": b"C\xc0\x01u{@url x}\xe2\x80\xaef\0\x14T\x01wq\x01",
+    "names": b"T\x02aself\0avalue\0",
 }
 AT = {name: index for index, name in enumerate(SLOTS)}
 CHAIN = BYTECODE + block("", 2, b"nl\x01") + block("__main__", len(SLOTS), b"".join(SLOTS.values()))
@@ -79,6 +80,49 @@ def test_specialized_function_with_two_callers_is_doubt(opened):  # noqa: F811
     program = program_with(opened, RUN, TICK, ONLY, ("only", ONLY_BODY, AT["twin"], None, AT["code twin"]))
     run(program)
     assert name(program, ONLY_BODY).startswith("FUN_")
+
+
+SHORT = ("short", 2, AT["tick"], None, AT["code tick"])
+
+
+def test_creating_function_without_qualname(opened):  # noqa: F811
+    """GCC leaves the argument out if it is NULL in all calls. The name is the qualname then."""
+    program = program_with(opened, RUN, TICK, SHORT)
+    report = run(program)
+    assert name(program, 2) == "nuitka::__main__::tick__generator"
+    assert comment(program, 2) == "tick(n)\n[Nuitka __main__, body of a generator, line 9, name CONFIRMED]"
+    assert report.not_understood == 0
+
+
+def test_missing_qualname_that_the_code_object_denies(opened):  # noqa: F811
+    """`inner` alone is not the whole name of tick.<locals>.inner."""
+    program = program_with(opened, RUN, SHORT, ("short", 3, AT["inner"], None, AT["code inner"]))
+    run(program)
+    assert name(program, 2).endswith("::tick__generator")
+    assert name(program, 3).startswith("FUN_") and "CONFIRMED" not in (comment(program, 3) or "")
+
+
+@pytest.mark.parametrize("dropped, shown", [
+    ([], True),
+    (["freevars"], True),
+    (["kwonly", "posonly"], True),
+    (["freevars", "kwonly", "posonly"], True),
+    (["freevars", "posonly"], False),  # is the second number kwonly or posonly?
+])
+def test_code_objects_that_are_made_when_the_module_starts(opened, dropped, shown):  # noqa: F811
+    """2.8 keeps them in variables. GCC leaves out the arguments that are the same in all calls."""
+    objects = [(0x700, AT["run"], AT["Outer.run"], AT["names"], 52, 3, 2),
+               (0x708, AT["twin"], AT["twin"], AT["names"], 60, 3, 0)]
+
+    def more(*arguments):
+        making_code(objects, dropped)(*arguments)
+        creating([(*RUN[:4], ("variable", 0x700)), ("function", 1, AT["twin"], None, ("variable", 0x708))])(*arguments)
+
+    program = opened(loading_program(CHAIN, CALLS, more=more)[0])
+    run(program)
+    first, second = ("Outer.run(self, value)", "twin()") if shown else ("Outer.run", "twin")
+    assert comment(program, 0) == f"{first}\n[Nuitka __main__, function, line 52, name CONFIRMED]"
+    assert comment(program, 1) == f"{second}\n[Nuitka __main__, function, line 60, name CONFIRMED]"
 
 
 @pytest.mark.parametrize("codes, numbers, expected", [
@@ -298,6 +342,11 @@ def test_module_start_function(opened):  # noqa: F811
                                        "[Nuitka __main__, module start, name CONFIRMED]")
 
 
+def test_other_data_before_the_table_of_modules(opened):  # noqa: F811
+    program = program_with(opened, RUN, entries=["__main__"], before_entries=b"\xff" * 64)
+    assert run(program).status == "OK" and name(program, 0).endswith("::run")
+
+
 def test_module_start_that_loads_the_constants_in_a_helper(opened):  # noqa: F811
     program = program_with(opened, RUN, entries=["__main__"], start=True)
     run(program)
@@ -307,6 +356,82 @@ def test_module_start_that_loads_the_constants_in_a_helper(opened):  # noqa: F81
     assert functions.getFunctionAt(base.add(0x1000)).getComment() is None
 
 
+START = -0xC0  # the entry function, counted like the numbers of the stubs
+
+
+def forget_start(program):
+    """The start function of a real module is not the entry point of the file, so it has no label either."""
+    entry = function(program, START).getEntryPoint()
+    forget(program, START)
+    transaction = program.startTransaction("forget")
+    for symbol in program.getSymbolTable().getSymbols(entry):
+        symbol.delete()
+    program.endTransaction(transaction, True)
+
+
+def test_module_start_that_ghidra_did_not_recognize_is_created(opened):  # noqa: F811
+    """The table of modules points to it, and its code loads the constants of the same module."""
+    def more(*arguments):
+        making_code([(0x700, AT["run"], AT["Outer.run"], AT["names"], 52, 3, 2)])(*arguments)
+        creating([(*RUN[:4], ("variable", 0x700)), TICK])(*arguments)
+
+    program = opened(loading_program(CHAIN, CALLS, more=more, entries=["__main__"])[0])
+    size = function(program, START).getBody().getNumAddresses()
+    forget_start(program)
+    before = state(program)
+    assert run(program, dry_run=True).created == 0 and state(program) == before
+    report = run(program)
+    assert name(program, START) == "nuitka::__main__::module_start" and "CONFIRMED" in comment(program, START)
+    assert function(program, START).getBody().getNumAddresses() == size
+    assert comment(program, 0) == "Outer.run(self, value)\n[Nuitka __main__, function, line 52, name CONFIRMED]"
+    assert (report.named, report.created) == (3, 1)
+    after = state(program)
+    again = run(program)
+    assert not again.changed and again.kept_comments == 0 and state(program) == after
+    program.undo()
+    assert state(program) == before
+
+
+@pytest.mark.parametrize("chain, entries", [
+    (CHAIN, []),  # nothing says where the function starts
+    (CHAIN + block("lost_module", 1, b"n"), ["__main__"]),  # no code loads this block, so nothing is certain
+])
+def test_doubt_creates_no_module_start(opened, chain, entries):  # noqa: F811
+    program = opened(loading_program(chain, CALLS, more=creating([RUN, TICK]), entries=entries)[0])
+    forget_start(program)
+    report = run(program)
+    assert report.created == 0 and function(program, START) is None and name(program, 0).endswith("::run")
+
+
+def test_table_that_points_to_other_code_creates_no_module_start(opened):  # noqa: F811
+    """The code there does not load the constants itself."""
+    program = program_with(opened, RUN, entries=["__main__"], start=True)
+    other = (0x1B00 - 0x1C00) // 16
+    forget(program, other)
+    forget_start(program)
+    assert run(program).created == 0 and function(program, other) is None and function(program, START) is None
+
+
+def test_search_for_one_module_start_keeps_the_others():
+    """The words after an entry of the table belong to the next modules."""
+    from types import SimpleNamespace
+    from nuitka_labels.functions import FunctionFinder
+
+    class Body(set):
+        contains = set.__contains__
+
+    finder = FunctionFinder.__new__(FunctionFinder)
+    finder.unrecognized, known = {}, []
+    finder.flow = SimpleNamespace(address=lambda value: value, add_function=lambda *function: known.append(function))
+    finder.loader = SimpleNamespace(strings={b"first": ["first"], b"second": ["second"]})
+    finder._table_words = lambda text: [(0, 1, 0x1000)]
+    finder._is_unrecognized = lambda entry: finder.unrecognized.setdefault(entry, Body(["call of first"])) is not None
+    call = lambda name: SimpleNamespace(getAddress=lambda: name)
+    assert finder._unrecognized_start(b"first", call("call of first")) == 0x1000
+    assert finder._unrecognized_start(b"second", call("call of second")) is None
+    assert list(finder.unrecognized) == [0x1000] == [entry for entry, _ in known]
+
+
 def test_module_start_needs_the_table_of_modules(opened):  # noqa: F811
     program = program_with(opened, RUN)
     run(program)
@@ -314,8 +439,8 @@ def test_module_start_needs_the_table_of_modules(opened):  # noqa: F811
     assert entry.getComment() is None or "module start" not in str(entry.getComment())
 
 
-@pytest.mark.parametrize("name", ["s03_async-nuitka-2.8.10-msvc", "s01_class-nuitka-4.4.4-mingw64",
-                                  "s11_versions-nuitka-4.4.4-msvc-py3.13.17"])
+@pytest.mark.parametrize("name", ["s03_async-nuitka-2.8.10-msvc", "s03_async-nuitka-2.8.10-mingw64",
+                                  "s01_class-nuitka-4.4.4-mingw64", "s11_versions-nuitka-4.4.4-msvc-py3.13.17"])
 def test_real_build_against_its_symbols(tmp_path, name):  # noqa: F811
     from measure_functions import compare, measure
     if not (ARTIFACTS / name).is_dir():

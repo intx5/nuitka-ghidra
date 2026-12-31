@@ -88,7 +88,8 @@ def pe_44(chain, after=struct.pack("<QQ", 0x14000A000, 0xFFFFFFFFFFFFFFFF)):
     return make_pe(rdata=b"\xff" * 16 + chain + bytes(-len(chain) % 8) + after + strings)
 
 
-def loading_program(chain, calls, header=False, table_bytes=0x800, rbx=(), between=b"", before_call=b"", more=None, entries=(), start=False):
+def loading_program(chain, calls, header=False, table_bytes=0x800, rbx=(), between=b"", before_call=b"", more=None,
+                    entries=(), start=False, before_entries=b""):
     """A program whose entry function loads the blocks like Nuitka's code does.
 
     `calls` is a list of (name, table, function): the table is an offset in .data, an
@@ -100,7 +101,7 @@ def loading_program(chain, calls, header=False, table_bytes=0x800, rbx=(), betwe
     `more(relative, code, data_rva)` adds code at the end. `entries` are module names for which
     the end of .data gets a pointer to the name and one to the entry function. An entry can
     also be (name, index, size) of a module that is stored as bytecode. With `start`, they get
-    another function, at 0x1B00, that calls the entry function.
+    another function, at 0x1B00, that calls the entry function. `before_entries` are the bytes before these pointers.
     Returns the file and the RVA of .data.
     """
     strings, places = bytearray(b"\xff" * 8 + b"\0"), {}
@@ -161,6 +162,9 @@ def loading_program(chain, calls, header=False, table_bytes=0x800, rbx=(), betwe
         name, *stored = entry if isinstance(entry, tuple) else (entry, 0, 0)
         struct.pack_into("<QQII", data, len(data) - 32 * (number + 1), 0x140000000 + rdata_rva + places[name],
                          0 if isinstance(entry, tuple) else 0x140001B00 if start else 0x140001000, *stored)
+    if before_entries:
+        end = len(data) - 32 * len(entries)
+        data[end - len(before_entries):end] = before_entries
     if more:
         more(relative, code, data_rva)
     code.extend(b"\x5b\xc3")
@@ -182,6 +186,7 @@ def loading_program(chain, calls, header=False, table_bytes=0x800, rbx=(), betwe
 
 CREATE_ONE, CREATE_FUNCTION, CREATE_BODY, USE_CODE = 0x1DC0, 0x1DD0, 0x1DE0, 0x1DF0  # the last four stubs
 ONLY_BODY = 27  # the body that CREATE_ONE knows
+CREATE_SHORT, MAKE_CODE = 0x1CC0, 0x1CD0  # stubs 12 and 13
 
 
 def body(number):
@@ -218,6 +223,8 @@ def creating(creations, table=0x100):
 
     A creation is (shape, body number or None, name slot, qualname slot or None, code slot or None).
     The shape "only" is a body for which the creating function was specialized by the compiler.
+    The shape "short" is a body whose creating function gets no qualname, as GCC leaves it out if it is always
+    NULL. The code can also be ("variable", offset in .data), as in Nuitka 2.8.
     """
     def more(relative, code, data_rva):
         slot = lambda index: data_rva + table + 8 * index
@@ -227,10 +234,18 @@ def creating(creations, table=0x100):
         for shape, number, name, qualname, constant in creations:
             if constant is None:
                 code.extend(b"\x31\xc0")
+            elif isinstance(constant, tuple):
+                relative(b"\x48\x8b\x05", data_rva + constant[1])
             else:
                 relative(b"\x48\x8b\x15", slot(constant))
                 relative(b"\xe8", USE_CODE)
             function = shape == "function"
+            if shape == "short":
+                code.extend(b"\x49\x89\xc1")  # r9
+                relative(b"\x4c\x8b\x05", slot(name))
+                relative(b"\x48\x8d\x0d", body(number))
+                relative(b"\xe8", CREATE_SHORT)
+                continue
             code.extend(b"\x49\x89\xc1" if function else b"\x48\x89\x44\x24\x20")  # r9 or [rsp + 0x20]
             relative(b"\x48\x8b\x15" if function else b"\x4c\x8b\x05", slot(name))  # rdx or r8
             if qualname is None:
@@ -245,5 +260,40 @@ def creating(creations, table=0x100):
             else:
                 relative(b"\x48\x8d\x0d", body(number))
             relative(b"\xe8", CREATE_FUNCTION if function else CREATE_BODY)
+        code.extend(b"\x48\x83\xc4\x60")
+    return more
+
+
+def making_code(objects, dropped=(), table=0x100):
+    """Code for `more` that makes code objects when the module starts, as Nuitka 2.8 does.
+
+    An object is (offset in .data, name slot, qualname slot, varnames slot, line, flags, argcount). `dropped` are the
+    arguments that the function does not get, out of "freevars", "kwonly" and "posonly", as GCC leaves out arguments
+    that are the same in all calls. What another call left in the places after them is still there then.
+    """
+    def more(relative, code, data_rva):
+        slot = lambda index: data_rva + table + 8 * index
+        number = lambda place, value: code.extend(b"\xc7\x44\x24" + bytes([place]) + struct.pack("<I", value))
+        code.extend(b"\x48\x83\xec\x60")
+        for place in (0x38, 0x40, 0x48):
+            number(place, 1)
+        relative(b"\xe8", USE_CODE)
+        for variable, name, qualname, varnames, line, flags, argcount in objects:
+            code.extend(b"\xba" + struct.pack("<I", line) + b"\x41\xb8" + struct.pack("<I", flags))
+            relative(b"\x4c\x8b\x0d", slot(name))
+            for place, index in ((0x20, qualname), (0x28, varnames)):
+                relative(b"\x48\x8b\x05", slot(index))
+                code.extend(b"\x48\x89\x44\x24" + bytes([place]))
+            place = 0x30
+            for argument, value in (("freevars", None), ("argcount", argcount), ("kwonly", 0), ("posonly", 0)):
+                if argument in dropped:
+                    continue
+                if value is None:
+                    code.extend(b"\x48\xc7\x44\x24" + bytes([place]) + bytes(4))
+                else:
+                    number(place, value)
+                place += 8
+            relative(b"\xe8", MAKE_CODE)
+            relative(b"\x48\x89\x05", data_rva + variable)
         code.extend(b"\x48\x83\xc4\x60")
     return more

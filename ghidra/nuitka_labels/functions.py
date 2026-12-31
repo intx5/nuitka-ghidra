@@ -234,7 +234,7 @@ class FunctionFinder:
     def _codes_inside(self, start):
         """The code object that a function uses, if it is only one. Generators come first."""
         found = []
-        for instruction in self.listing.getInstructions(self.functions.getFunctionAt(start).getBody(), True):
+        for instruction in self.listing.getInstructions(self.flow.body(start), True):
             for reference in instruction.getReferencesFrom():
                 if reference.getReferenceType().isRead():
                     code = self._code(("load", reference.getToAddress().getOffset()))
@@ -252,6 +252,7 @@ class FunctionFinder:
     def _python(self, call, position, is_body, known=None):
         """The function that is described by the arguments (name, qualname, code object).
 
+        GCC leaves out the qualname if it is NULL in all calls. Then the code object follows the name.
         `known` is a code object to use if the call does not pass one.
         """
         values = [self.flow.argument(call, _PLACES[position + n]) for n in range(3)]
@@ -259,9 +260,10 @@ class FunctionFinder:
         if name is None:
             return None
         qualname = self._constant(values[1], "str")
-        code_object = self._code(values[2]) or known
+        left_out = self._code(values[1]) if qualname is None else None
+        code_object = left_out or self._code(values[2]) or known
         text = name[1]["value"]
-        full = qualname[1]["value"] if qualname else text if values[1] == ("num", 0) else None
+        full = qualname[1]["value"] if qualname else text if left_out or values[1] == ("num", 0) else None
         agrees = None
         if code_object:
             _, constant = code_object
@@ -280,8 +282,7 @@ class FunctionFinder:
                       value["qualname"] if value else "")
 
     def _function_start(self, instruction):
-        function = self.functions.getFunctionContaining(instruction.getAddress())
-        return function and function.getEntryPoint()
+        return self.flow.start(instruction.getAddress())
 
     # Code objects
 
@@ -317,18 +318,38 @@ class FunctionFinder:
         name = self._constant(self.flow.argument(call, _PLACES[3]), "str")
         if name is None:  # most variables hold something else; the arguments on the stack take longer to find
             return None
-        line, flags, _, qualname, varnames, _, *counts = [self.flow.argument(call, place) for place in _PLACES[1:]]
+        places = self._places_of_counts(call)
+        line, flags, qualname, varnames, *counts = [
+            self.flow.argument(call, place) for place in (*_PLACES[1:3], *_PLACES[4:6], *places)]
         qualname, names = self._constant(qualname, "str"), self._constant(varnames, "tuple")
         numbers = [item[1] if item and item[0] == "num" else None for item in (line, flags, *counts)]
-        if qualname is None or None in numbers[:3]:
+        line, flags, argcount, kwonly, posonly = (*numbers, None, None, None)[:5]
+        if qualname is None or line is None or flags is None or counts and argcount is None:
             return None
-        line, flags, argcount, kwonly, posonly = (*numbers, None, None)[:5]
         items = [item.get("value", "") for item in names[1]["items"]] if names else []
         execution = next((kind for bit, kind in _FLAGS.items() if flags & bit), "normal")
         return next((found[0] for found in (qualname, name, names) if found and found[0]), ""), {
             "type": "code", "kind": "function", "name": name[1]["value"], "qualname": qualname[1]["value"], "line": line,
             "varnames": items, "argcount": argcount, "kwonly": kwonly or 0, "posonly": posonly or 0,
             "varargs": bool(flags & 4), "varkw": bool(flags & 8), "execution": execution}
+
+    def _places_of_counts(self, call):
+        """Where argcount, kwonly and posonly are. Empty if that is not clear.
+
+        GCC leaves out arguments that are the same in all calls. The code object of every module has no
+        freevars and no parameters, so what is left out is 0. A count takes 4 bytes and freevars, a
+        pointer, 8, so 4 bytes in the place of freevars are argcount. One count is argcount, but of two
+        the second can be kwonly or posonly.
+        """
+        stored = self.flow.stored(call)
+        if stored is None:
+            return _PLACES[7:]
+        first, *sizes = [stored.get(place) for place in _PLACES[6:]]
+        places = _PLACES[7:]
+        if first == "dword":
+            places, sizes = _PLACES[6:], [first, *sizes]
+        number = len(sizes) - sizes.count(None)
+        return places[:number] if first and number in (1, 3) and sizes[:number] == ["dword"] * number else ()
 
     # Results
 
@@ -357,12 +378,32 @@ class FunctionFinder:
         """The function that loads the constants of a module is its start function."""
         self.starts = defaultdict(set)
         for raw, calls in self.loader.calls.items():
+            if raw in (b"", b".bytecode"):
+                continue
             for call in calls:
-                start = self._function_start(call)
-                if start is not None and raw not in (b"", b".bytecode"):
+                start = self._function_start(call) or self._unrecognized_start(raw, call)
+                if start is not None:
                     self.starts[start].add(raw)
         self.homes = {start: next(iter(names)).decode("utf-8", "replace")
                       for start, names in self.starts.items() if len(names) == 1}
+
+    def _unrecognized_start(self, raw, call):
+        """The start of the code around a call that loads constants, if Ghidra made no function there.
+
+        Often only the table of modules points to these functions. It must list code under the name
+        that the call uses, and that code must lead to the call.
+        """
+        for text in self.loader.strings[raw]:
+            for _, _, target in self._table_words(text):
+                entry = self.flow.address(target) if target else None
+                found_before = entry in self.unrecognized  # for another module; its entry of the table is near
+                if entry and self._is_unrecognized(entry):
+                    if self.unrecognized[entry].contains(call.getAddress()):
+                        self.flow.add_function(entry, self.unrecognized[entry])
+                        return entry
+                    if not found_before:
+                        del self.unrecognized[entry]
+        return None
 
     def _module_starts(self):
         """Named if the program's table of modules lists the same function under the same name."""
@@ -380,21 +421,28 @@ class FunctionFinder:
             if module and len(listed) == 1:
                 start = starts[next(iter(listed))]
                 certainty = "CONFIRMED" if self.certain else "LIKELY"
-                yield FunctionName(start, certainty, module, (), "module_start", comment_text(
-                    [f"module {module}", ": ".join(classify(module, True))], f"{module}, module start, name {certainty}"), "module")
+                if start in self.unrecognized and not self.certain:
+                    continue
+                text = comment_text([f"module {module}", ": ".join(classify(module, True))],
+                                    f"{module}, module start, name {certainty}")
+                yield FunctionName(start, certainty, module, (), "module_start", text, "module",
+                                   self.unrecognized.get(start))
 
     def _entry_points_to(self, text, starts):
         """The one of the functions to which a table entry points that begins with a pointer to the text."""
+        for place, word, target in self._table_words(text):
+            if target in starts:
+                self.entries.setdefault(word, place)
+                return target
+        return None
+
+    def _table_words(self, text):
+        """(entry, number, value) of the words after every pointer to the text."""
         for reference in self.references.getReferencesTo(text):
             place = reference.getFromAddress()
-            if self.listing.getInstructionAt(place) is not None:
-                continue
-            for word in range(1, _ENTRY_WORDS):
-                target = self._word(place, word)
-                if target in starts:
-                    self.entries.setdefault(word, place)
-                    return target
-        return None
+            if self.listing.getInstructionAt(place) is None:
+                for word in range(1, _ENTRY_WORDS):
+                    yield place, word, self._word(place, word)
 
     def bytecode_modules(self):
         """Slot index of a module that is stored as bytecode -> its name.

@@ -147,7 +147,7 @@ class _Writer:
 
 def signature(qualname, code):
     """The name with the parameters as Python shows them. Default values are not known."""
-    if code is None or code["kind"] != "function":
+    if code is None or code["kind"] != "function" or code["argcount"] is None:
         return qualname
     names, count = code["varnames"], code["argcount"]
     parts = list(names[:count])

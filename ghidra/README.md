@@ -45,8 +45,9 @@ signature in Ghidra is not changed, because compiled functions get their argumen
 
 Functions that only return a constant have no code of their own. The summary counts them.
 
-Ghidra does not recognize some very small functions. The script creates such a function if its name is
-`CONFIRMED` and its code belongs to no other function. If you put a label there, it leaves the place alone.
+Ghidra does not recognize some functions, such as very small ones and the start functions of some modules. The
+script creates such a function if its name is `CONFIRMED` and its code belongs to no other function. If you put
+a label there, it leaves the place alone.
 
 ## Modules
 
@@ -120,15 +121,28 @@ which have one address for two names.
 |---|---|---|---|---|---|---|---|
 | MSVC, 8 samples, 2.8.10 | 111/113 | 19/21 | 12/12 | 8/8 | 2/2 | 15/15 | 0 |
 | MSVC, 8 samples, 4.4.4 | 112/114 | 19/21 | 12/12 | 8/8 | 2/2 | 16/16 | 0 |
-| MinGW64, 2 samples, 2.8.10 | 8/8 | 9/9 | 1/1 | none | none | 2/2 | 0 |
-| MinGW64, 2 samples, 4.4.4 | 8/8 | 9/9 | 1/1 | none | none | 2/2 | 0 |
+| MinGW64, 3 samples, 2.8.10 | 18/18 | 13/13 | 3/3 | 8/8 | 2/2 | 6/6 | 0 |
+| MinGW64, 3 samples, 4.4.4 | 19/19 | 13/13 | 3/3 | 8/8 | 2/2 | 7/7 | 0 |
 
 `s03_async` uses multiprocessing, so Nuitka compiled its main module twice, under two names and at
 different addresses. Its 4 coroutines and 1 async generator therefore count twice.
 
-All names are `CONFIRMED`, except the two MinGW64 generators, which are `LIKELY`. The rules were
+All names are `CONFIRMED`, except the generator of `s06_nested` with MinGW64, which is `LIKELY`. The rules were
 corrected after a first look at the held-out samples: at first both MinGW64 generators and the start
-of the module `tabulate` in `s08_thirdparty` had no name. No sample has a coroutine built with MinGW64.
+of the module `tabulate` in `s08_thirdparty` had no name.
+
+`s03_async` was built with MinGW64 on 2026-12-31, after all other rules were finished. The first result was bad: with
+2.8.10 only 3 of 30 functions got a name, all of them module starts, and with 4.4.4 the script stopped with an
+error and changed nothing. No name was wrong. The causes:
+
+- GCC leaves out arguments that are the same in all calls, so the others move to other places.
+- Ghidra did not recognize the start functions of some modules. Only the table of modules points to them.
+- A number in the data after the table of modules was too large for an address. This stopped the script.
+
+The rules were corrected on these two programs, so the table shows no independent test for them. How GCC leaves
+out arguments was seen in this sample only. If it is not clear which arguments are left, the comment shows
+no parameters. In a program in which no function has normal parameters but some have keyword-only ones, the shown
+parameters could be wrong; the name is not affected.
 
 ### Python 3.11 and 3.13
 
@@ -176,8 +190,8 @@ same build, and the values with Nuitka's own `.const` files.
 |---|---|---|---|
 | MSVC, 8 samples, Nuitka 2.8.10 | 4,538 | 4,538 | 0 |
 | MSVC, 8 samples, Nuitka 4.4.4 | 4,566 | 4,566 | 0 |
-| MinGW64, 2 samples, Nuitka 2.8.10 | 895 | 895 | 0 |
-| MinGW64, 2 samples, Nuitka 4.4.4 | 940 | 940 | 0 |
+| MinGW64, 3 samples, Nuitka 2.8.10 | 1,552 | 1,552 | 0 |
+| MinGW64, 3 samples, Nuitka 4.4.4 | 1,593 | 1,593 | 0 |
 
 `s08_thirdparty` (MSVC) and `s06_nested` (MinGW64) were held out while the rules were written.
 Two normal MSVC builds without any symbols were labeled completely, too. They have no symbols of

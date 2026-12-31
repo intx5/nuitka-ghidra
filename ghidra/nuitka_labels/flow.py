@@ -13,6 +13,8 @@ import re
 
 import jpype
 from ghidra.app.cmd.function import CallDepthChangeInfo
+from ghidra.program.util import ContextEvaluatorAdapter, SymbolicPropogator
+from ghidra.util.task import TaskMonitor
 
 _NEAR, _FAR = 300, 60_000  # steps
 _DEPTH = 8
@@ -66,6 +68,7 @@ class Flow:
         self.listing, self.memory = program.getListing(), program.getMemory()
         self.references, self.functions = program.getReferenceManager(), program.getFunctionManager()
         self.space = program.getAddressFactory().getDefaultAddressSpace()
+        self._unrecognized = {}  # start -> code, for functions that Ghidra does not have
         self._steps, self._ways, self._depths = {}, {}, {}
         self._known, self._running, self._writers = {}, set(), {}
 
@@ -80,8 +83,25 @@ class Flow:
         """The Ghidra address for a number, None if it is none."""
         try:
             return self.space.getAddress(value)
-        except jpype.JException:
+        except (jpype.JException, OverflowError):  # 2**63 and more does not even fit into Java's long
             return None
+
+    def add_function(self, start, body):
+        """Treat code as a function, without changing the program."""
+        self._unrecognized[start] = body
+        self._ways.clear()
+        self._known.clear()
+
+    def start(self, address):
+        """The start of the function around an address, None if there is no function."""
+        function = self.functions.getFunctionContaining(address)
+        if function is not None:
+            return function.getEntryPoint()
+        return next((start for start, body in self._unrecognized.items() if body.contains(address)), None)
+
+    def body(self, start):
+        function = self.functions.getFunctionAt(start)
+        return self._unrecognized[start] if function is None else function.getBody()
 
     def before(self, instruction, place):
         """The value of a register (name) or a stack slot (offset from the function's start)."""
@@ -102,6 +122,28 @@ class Flow:
         self._known[key] = value
         return value
 
+    def stored(self, call):
+        """Offset of a stack argument -> "dword", "qword" or another size that is written since the call before.
+
+        A function may change its stack arguments, so a caller writes all of them again for every call.
+        None if several ways lead to the call.
+        """
+        depth, found, at = self._depth(call.getAddress()), {}, call
+        for _ in range(_NEAR):
+            ways = self._ways_to(at)
+            if depth is None or ways is None or len(ways) != 1:
+                return None
+            at = ways[0]
+            step = self._step(at)
+            if step.is_call:
+                return found
+            match = _OPERAND.match(step.target)
+            if step.mnemonic not in _NOTHING and match and (match[2] == "RSP" or match[2] in _BASES):
+                place = self._memory_operand(at, step.target)
+                if place and place[0] == "sp":
+                    found.setdefault(place[1] - depth, match[1])
+        return None
+
     # One instruction
 
     def _step(self, instruction):
@@ -112,14 +154,31 @@ class Flow:
 
     def _depth(self, address):
         """The stack pointer before an instruction, counted from the start of its function."""
-        function = self.functions.getFunctionContaining(address)
-        if function is None:
+        start = self.start(address)
+        if start is None:
             return None
-        start = function.getEntryPoint()
         if start not in self._depths:
-            self._depths[start] = CallDepthChangeInfo(function, True)
-        depth = int(self._depths[start].getSPDepth(address))
-        return depth if abs(depth) < 2**24 else None
+            function = self.functions.getFunctionAt(start)
+            self._depths[start] = (CallDepthChangeInfo(function, True).getSPDepth if function
+                                   else self._follow_stack(start))
+        depth = self._depths[start](address)
+        return None if depth is None or abs(int(depth)) >= 2**24 else int(depth)
+
+    def _follow_stack(self, start):
+        """What CallDepthChangeInfo does, which only takes a function that Ghidra has."""
+        stack = self.program.getCompilerSpec().getStackPointer()
+        follower = SymbolicPropogator(self.program, True)
+        follower.setParamRefCheck(False)
+        follower.setReturnRefCheck(False)
+        follower.setStoredRefCheck(False)
+        follower.setRegister(start, stack)
+        follower.flowConstants(start, self.body(start), ContextEvaluatorAdapter(), True, TaskMonitor.DUMMY)
+
+        def depth(address):
+            value = follower.getRegisterValue(address, stack)
+            relative = value and value.getRelativeRegister()
+            return None if value is None or relative and not relative.equals(stack) else value.getValue()
+        return depth
 
     def _ways_to(self, instruction):
         """The instructions that can run right before this one, None if that is unknown."""
@@ -130,7 +189,7 @@ class Flow:
         return self._ways[key]
 
     def _find_ways(self, address):
-        if self.functions.getFunctionAt(address):
+        if self.functions.getFunctionAt(address) or address in self._unrecognized:
             return None
         found = {}
         for reference in self.references.getReferencesTo(address):
@@ -274,13 +333,12 @@ class Flow:
 
     def _only_value(self, instruction, place):
         """The one value that the function ever gives to a register that calls preserve."""
-        function = self.functions.getFunctionContaining(instruction.getAddress())
-        if function is None or place not in _PRESERVED:
+        start = self.start(instruction.getAddress())
+        if start is None or place not in _PRESERVED:
             return None, False
-        start = function.getEntryPoint()
         if start not in self._writers:
             writers = self._writers[start] = {}
-            for item in self.listing.getInstructions(function.getBody(), True):
+            for item in self.listing.getInstructions(self.body(start), True):
                 for name in self._step(item).writes & _PRESERVED:
                     if not self._leaves(item):
                         writers.setdefault(name, []).append(item)
