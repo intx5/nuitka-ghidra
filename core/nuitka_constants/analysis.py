@@ -7,9 +7,12 @@ import zlib
 from dataclasses import dataclass, replace
 
 from .decoder import LAYOUTS, Limits, decode_block, text_value
-from .pe import MACHINE_X64, PE, RT_RCDATA, NotPE
+from .elf import ELF
+from .image import OTHER, BadImage
+from .macho import MachO
+from .pe import PE, RT_RCDATA
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 _FIRST_BLOCK = b".bytecode\0"
 _MAX_NAME = 4096
@@ -17,7 +20,25 @@ _MAX_CANDIDATES = 64
 _END_WINDOW, _END_ROW = 256, 8
 _CONSTANTS_RESOURCE, _ONEFILE_RESOURCE = 3, 27
 _ONEFILE_MARKER = "NUITKA_ONEFILE_PARENT"
+_FORMATS = {b"MZ": PE, b"\x7fELF": ELF, b"\xcf\xfa\xed\xfe": MachO}
+_UNIVERSAL = (b"\xca\xfe\xba\xbe", b"\xca\xfe\xba\xbf")
+_MAX_ARCHITECTURES = 32  # Java classes start with the same four bytes, but have a larger number here
 _PROGRAM_MARKERS = (b"nuitka_module_loader", b"compiled_function", b"__nuitka_binary_dir")
+
+
+def is_program(start):
+    """Whether a file that starts with these bytes can be a program that is read here."""
+    return any(start.startswith(magic) for magic in _FORMATS)
+
+
+def _open(data):
+    for magic, reader in _FORMATS.items():
+        if data.startswith(magic):
+            return reader(data)
+    if data.startswith(_UNIVERSAL) and len(data) >= 8 and 0 < struct.unpack_from(">I", data, 4)[0] <= _MAX_ARCHITECTURES:
+        raise BadImage("it is a universal Mach-O file with several programs. Extract one of them first, "
+                       "for example with lipo -thin arm64")
+    raise BadImage("not a PE, ELF or 64 bit Mach-O file")
 
 
 @dataclass
@@ -56,6 +77,12 @@ def _walk(blob, at, limit, maximum):
     return blocks, at
 
 
+def _is_checked(blob):
+    """Whether the blob starts with the right checksum and size."""
+    crc, size = struct.unpack_from("<II", blob)
+    return 0 < size <= len(blob) - 8 and zlib.crc32(blob[8:8 + size]) == crc
+
+
 def _readable(name):
     try:
         return bool(name) and name.decode("utf-8").isprintable()
@@ -63,18 +90,25 @@ def _readable(name):
         return False
 
 
-def _names_in(data, names):
-    """Which of the names are complete C strings somewhere in the data."""
-    missing = set(names) - {b""}
+def find_names(data, names, endings):
+    """(name, offset) for every one of the names that is a C string somewhere in the data.
+
+    With `endings`, it can also be the end of a longer one. Linkers for ELF store such a text only once.
+    """
+    names = set(names) - {b""}
+    sizes = {last: sorted({len(name) for name in names if name[-1] == last}) for last in {name[-1] for name in names}}
     for match in re.finditer(rb"[^\0]+", data):
-        if match.end() - match.start() <= _MAX_NAME and match.group() in missing:
-            missing.discard(match.group())
-            if not missing:
+        text, end = match.group(), match.end()
+        for size in (sizes.get(text[-1], ()) if endings else (len(text),)):
+            if size > len(text):
                 break
-    return set(names) - missing
+            if text[len(text) - size:] in names:
+                yield text[len(text) - size:], end - size
 
 
 class _Analysis:
+    image = None
+
     def __init__(self, data, name, limits):
         self.data, self.limits = data, limits
         self.issues, self.evidence = [], []
@@ -82,7 +116,8 @@ class _Analysis:
             "schema_version": SCHEMA_VERSION,
             "status": None,
             "message": "",
-            "file": {"name": name, "size": len(data), "sha256": hashlib.sha256(data).hexdigest()},
+            "file": {"name": name, "size": len(data), "sha256": hashlib.sha256(data).hexdigest(),
+                     "format": None, "machine": None},
             "version": {"layout": None, "structure": "NONE", "integrity": "UNCHECKED", "evidence": self.evidence},
             "blob": None,
             "totals": {"blocks": 0, "declared": 0, "decoded": 0},
@@ -102,72 +137,109 @@ class _Analysis:
 
     def run(self):
         try:
-            self.pe = PE(self.data)
-        except NotPE as error:
-            return self.finish("NOT_PE", f"Not a PE file: {error}.")
-        found = self.with_header() or self.without_header()
+            self.image = _open(self.data)
+        except BadImage as error:
+            return self.finish("UNKNOWN_FORMAT", f"The file cannot be read: {error}.")
+        self.result["file"].update(format=self.image.kind, machine=self.image.machine)
+        found = self.in_resource() or self.in_section()
         if not found:
             return self.no_blob()
-        if self.pe.machine != MACHINE_X64 or not self.pe.is_64:
-            return self.finish("UNSUPPORTED", "Nuitka constants found, but only x86-64 programs are supported.")
+        if self.image.machine == OTHER:
+            return self.finish("UNSUPPORTED", "Nuitka constants found, but only x86-64 programs, and ARM64 programs "
+                                              "for Linux and macOS, are supported.")
         return self.decode(*found)
 
     # Finding the blob
 
-    def with_header(self):
-        """Up to 4.0: resource 3 holds a checksum, a size and the blocks."""
-        place = self.pe.resource(RT_RCDATA, _CONSTANTS_RESOURCE)
+    def names_in(self, data, names):
+        """Which of the names the program has as a text. The empty one does not count as missing."""
+        missing = set(names) - {b""}
+        for name, _ in find_names(data, missing, self.image.shares_endings):
+            missing.discard(name)
+            if not missing:
+                break
+        return set(names) - missing
+
+    def in_resource(self):
+        """Up to 4.0 on Windows: resource 3 holds a checksum, a size and the blocks."""
+        place = self.image.resource(RT_RCDATA, _CONSTANTS_RESOURCE)
         if not place:
             return None
         offset, declared = place
-        section = self.pe.section_at(offset)
+        section = self.image.section_at(offset)
         blob = self.data[offset:min(offset + declared, section.offset + section.size)]
         if len(blob) < 8:
             return None
-        crc, size = struct.unpack_from("<II", blob)
-        valid = 0 < size <= len(blob) - 8 and zlib.crc32(blob[8:8 + size]) == crc
-        end = 8 + size if valid else len(blob)
+        valid = _is_checked(blob)
+        end = 8 + struct.unpack_from("<I", blob, 4)[0] if valid else len(blob)
         blocks, stop = _walk(blob, 8, end, self.limits.blocks)
         if not blocks and not blob.startswith(_FIRST_BLOCK, 8):
             return None
         self.prove("container", True, "blob with checksum header in resource RCDATA 3, as in Nuitka up to 4.0")
-        self.prove("crc32", valid, f"stored {crc:08x} over {size} bytes")
-        if not valid:
-            self.issue("crc_mismatch", "The checksum is wrong, so any value may be damaged.", 0)
+        self.prove_checksum(blob, valid)
         if len(blob) < declared:
             self.issue("truncated", f"Only {len(blob)} of {declared} bytes are in the file.", len(blob))
         return offset, blob[:end], blocks, stop, valid
 
-    def without_header(self):
-        """Since 4.1: only the blocks, inside a data section."""
+    def prove_checksum(self, blob, valid):
+        crc, size = struct.unpack_from("<II", blob)
+        self.prove("crc32", valid, f"stored {crc:08x} over {size} bytes")
+        if not valid:
+            self.issue("crc_mismatch", "The checksum is wrong, so any value may be damaged.", 0)
+
+    def in_section(self):
+        """The blocks inside a section. Up to 4.0, the checksum and the size stand in front of them."""
         found, at = [], -1
         for _ in range(_MAX_CANDIDATES):
             at = self.data.find(_FIRST_BLOCK, at + 1)
             if at < 0:
                 break
-            section = self.pe.section_at(at)
+            section = self.image.section_at(at)
             if not section:
                 continue
             blob = self.data[at:section.offset + section.size]
             blocks, stop = _walk(blob, 0, len(blob), self.limits.blocks)
             if blocks:
-                found.append((at, blob, blocks, stop, None))
+                found.append(self.header_before(at, section, blocks, stop) or (at, blob, blocks, stop, None))
                 at += stop - 1
         if not found:
             return None
-        self.prove("container", True, "blocks without header in a section, as in Nuitka since 4.1")
         if len(found) > 1:
             places = ", ".join(hex(item[0]) for item in found)
             self.issue("several_blobs", f"More than one constants blob, at file offsets {places}; the largest is shown.")
-        return max(found, key=lambda item: item[3])
+        best = max(found, key=lambda item: item[3])
+        _, blob, _, _, valid = best
+        if valid is None:
+            self.prove("container", True, "blocks without header in a section, as in Nuitka since 4.1")
+        else:
+            self.prove("container", True, "blob with checksum header in a section, as in Nuitka up to 4.0")
+            self.prove_checksum(blob, valid)
+        return best
+
+    def header_before(self, at, section, blocks, stop):
+        """The same place seen from its header, None if there is none.
+
+        A header is only accepted if the checksum or the size fits the blocks.
+        """
+        if at - 8 < section.offset:
+            return None
+        blob = self.data[at - 8:section.offset + section.size]
+        valid, size = _is_checked(blob), struct.unpack_from("<I", blob, 4)[0]
+        if not valid and size != stop:
+            return None
+        blob = blob[:8 + size]
+        blocks, stop = _walk(blob, 8, len(blob), self.limits.blocks)
+        return at - 8, blob, blocks, stop, valid
 
     def no_blob(self):
-        payload = self.pe.resource(RT_RCDATA, _ONEFILE_RESOURCE)
+        payload = self.image.resource(RT_RCDATA, _ONEFILE_RESOURCE)
         marker = _ONEFILE_MARKER
         if (payload and self.data[payload[0]:payload[0] + 3] in (b"KAX", b"KAY")) or any(
                 marker.encode(encoding) in self.data for encoding in ("ascii", "utf-16-le")):
-            return self.finish("ONEFILE", "This is a Nuitka onefile program. Extract its content first, with "
-                                          "python -m nuitka_constants.onefile, and analyze the program inside.")
+            how = ("Extract its content first, with python -m nuitka_constants.onefile, and analyze the program inside."
+                   if self.image.kind == "PE" else "Its content must be extracted first, which this tool can only do for "
+                                                   "Windows programs.")
+            return self.finish("ONEFILE", f"This is a Nuitka onefile program. {how}")
         if sum(marker in self.data for marker in _PROGRAM_MARKERS) >= 2:
             return self.finish("NUITKA_NO_CONSTANTS", "Looks like a Nuitka program, but no readable constants were found.")
         return self.finish("NOT_NUITKA", "No sign of Nuitka in this file.")
@@ -176,7 +248,9 @@ class _Analysis:
 
     def decode(self, offset, blob, blocks, stop, checksum):
         headerless = checksum is None
-        outside = _names_in(self.data[:offset] + self.data[offset + stop:], [b.name for b in blocks]) if headerless else ()
+        if self.image.is_cut and not checksum and not any(issue["code"] == "truncated" for issue in self.issues):
+            self.issue("truncated", "The file is shorter than its headers say, so blocks may be missing.")
+        outside = self.names_in(self.data[:offset] + self.data[offset + stop:], [b.name for b in blocks]) if headerless else ()
         readings = self.readings(blob, blocks, LAYOUTS if headerless else LAYOUTS[:1])
         layout, constants = self.choose(blocks, readings)
         for block, (values, problem) in zip(blocks, constants):
@@ -246,7 +320,7 @@ class _Analysis:
             return stop
         broken = _read_block(blob, stop, len(blob))
         if broken and headerless and not (
-                _readable(broken.name) and broken.name in _names_in(self.data, [broken.name])):
+                _readable(broken.name) and broken.name in self.names_in(self.data, [broken.name])):
             broken = None
         if broken:
             self.issue("bad_block_size", "The size of this block is wrong or the data is cut short.",
@@ -319,10 +393,10 @@ class _Analysis:
                        damaged[0]["offset"], name["value"])
 
     def describe(self, offset, size, blob):
-        section = self.pe.section_at(offset)
+        section = self.image.section_at(offset)
         rva = section.rva + offset - section.offset
         self.result["blob"] = {
-            "section": section.name, "file_offset": offset, "rva": rva, "va": hex(self.pe.image_base + rva),
+            "section": section.name, "file_offset": offset, "rva": rva, "va": hex(self.image.image_base + rva),
             "size": size, "sha256": hashlib.sha256(blob[:size]).hexdigest(),
         }
 

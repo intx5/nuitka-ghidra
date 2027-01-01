@@ -218,6 +218,36 @@ def inlined(code_slots, numbers, table=0x100):
     return more
 
 
+def assembled(objects, helper=None, table=0x100):
+    """Code for `more` that fills the objects itself, as GCC does if it puts the creating function into its callers.
+
+    An object is (offset of the code address, body number, name slot, qualname slot, code slot). Without a slot,
+    the value is there, but not known. `helper` is the number of a body whose address every object gets, too.
+    """
+    def more(relative, code, data_rva):
+        slot = lambda index: data_rva + table + 8 * index
+        for number in sorted({item[1] for item in objects} | ({helper} - {None})):
+            relative(b"\xe8", body(number))  # a plain call, so that Ghidra makes a function there
+        for offset, number, name, qualname, constant in objects:
+            relative(b"\x48\x8d\x1d", data_rva + 0x780)  # lea rbx, [an object]
+            relative(b"\x48\x8b\x15", slot(constant))
+            relative(b"\xe8", USE_CODE)
+            text = lambda index: code.extend(b"\x49\x8b\x13") if index is None else relative(b"\x48\x8b\x15", slot(index))
+            text(name)  # without a slot: mov rdx, [r11]
+            code.extend(b"\x48\x89\x53\x18")  # mov [rbx + 0x18], rdx
+            relative(b"\x48\x8d\x0d", body(number))
+            code.extend(b"\x48\x89\x4b" + bytes([offset]))  # mov [rbx + offset], rcx
+            code.extend(b"\x48\x89\x43\x30")  # mov [rbx + 0x30], rax
+            text(qualname)
+            code.extend(b"\x48\x89\x53\x28")
+            if helper is not None:
+                relative(b"\x48\x8d\x0d", body(helper))
+                code.extend(b"\x48\x89\x4b\x60")  # mov [rbx + 0x60], rcx
+            code.extend(b"\x31\xc9")  # or the next call would seem to get the address
+        relative(b"\xe8", body(20))
+    return more
+
+
 def creating(creations, table=0x100):
     """Code for `more` that creates functions as Nuitka 4.4 does.
 

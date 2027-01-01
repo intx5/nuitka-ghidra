@@ -2,7 +2,7 @@
 
     python tests/tools/truth.py <artifact folder> [...]
 
-MSVC addresses come from the PDB. MinGW64 addresses need two sources, because each
+MSVC addresses come from the PDB. MinGW64, Linux and macOS addresses need two sources, because each
 lacks some functions: with link-time optimization the symbol table loses many local
 functions, and DWARF has no entry for a function that GCC replaced with a copy of an
 identical one. Where both know a name, they must agree.
@@ -55,8 +55,7 @@ def from_pdb(pdb: Path, pe: pefile.PE) -> dict[str, set[tuple[int, int]]]:
     return found
 
 
-def from_dwarf(program: Path, pe: pefile.PE) -> dict[str, set[tuple[int, int]]]:
-    base = pe.OPTIONAL_HEADER.ImageBase
+def from_dwarf(program: Path, base: int) -> dict[str, set[tuple[int, int]]]:
     found = defaultdict(set)
     name = low = high = None
     inside = False
@@ -76,18 +75,19 @@ def from_dwarf(program: Path, pe: pefile.PE) -> dict[str, set[tuple[int, int]]]:
     return found
 
 
-def from_symbol_table(program: Path, pe: pefile.PE) -> dict[str, int]:
-    base = pe.OPTIONAL_HEADER.ImageBase
+def from_symbol_table(program: Path, base: int) -> dict[str, int]:
     found = {}
     for line in lines_of("llvm-nm", str(program)):
         if match := TABLE_FUNCTION.match(line):
-            found[match[2]] = int(match[1], 16) - base
+            # Mach-O puts one more underscore in front of every name of C.
+            name = match[2][1:] if program.suffix == ".dwarf" else match[2]
+            found[name] = int(match[1], 16) - base
     return found
 
 
-def from_gcc(program: Path, pe: pefile.PE) -> dict[str, set[tuple[int, int]]]:
-    found = from_dwarf(program, pe)
-    for name, rva in from_symbol_table(program, pe).items():
+def from_gcc(program: Path, base: int) -> dict[str, set[tuple[int, int]]]:
+    found = from_dwarf(program, base)
+    for name, rva in from_symbol_table(program, base).items():
         if name not in found:
             found[name].add((rva, 0))  # the table does not know the size
         elif rva not in {known for known, _ in found[name]}:
@@ -99,9 +99,11 @@ def addresses(folder: Path) -> dict[str, set[tuple[int, int]]]:
     """Map every function name in the symbols to its (RVA, size) pairs."""
     manifest = json.loads((folder / "manifest.json").read_text("utf-8"))
     symbols = folder / "truth" / manifest["same_build"]["symbols"]
-    with pefile.PE(str(folder / "test" / f"{manifest['sample']}.exe")) as pe:
-        read = from_pdb if symbols.suffix == ".pdb" else from_gcc
-        return read(symbols, pe)
+    program = artifact.test_file(folder)
+    if symbols.suffix != ".pdb":
+        return from_gcc(symbols, artifact.image_base(program))
+    with pefile.PE(str(program)) as pe:
+        return from_pdb(symbols, pe)
 
 
 def summary(folder: Path) -> dict:

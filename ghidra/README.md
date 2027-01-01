@@ -36,7 +36,9 @@ The comment of the function has its Python signature, its line and how certain t
 signature in Ghidra is not changed, because compiled functions get their arguments in an array.
 
 - `CONFIRMED`: the call that creates the function and the code object, which is stored apart from
-  it, give the same name. For a module start: the program's table of modules lists this function.
+  it, give the same name. If the compiler left out this call, the program fills the object of the function itself. Then
+  the name in this object and the code object must be the same. For a module start: the program's table of modules
+  lists this function.
 - `LIKELY`: only one of the two is known, the address is also used in a way that is not
   understood, or the constants are damaged.
 - `SHARED`: the linker merged functions with the same code. No name would be right, so the function
@@ -45,9 +47,12 @@ signature in Ghidra is not changed, because compiled functions get their argumen
 
 Functions that only return a constant have no code of their own. The summary counts them.
 
-Ghidra does not recognize some functions, such as very small ones and the start functions of some modules. The
-script creates such a function if its name is `CONFIRMED` and its code belongs to no other function. If you put
-a label there, it leaves the place alone.
+Ghidra does not recognize some functions, such as very small ones and the start functions of some modules. In some
+Linux programs, it recognizes no Python function at all. The script creates such a function if its name is `CONFIRMED`
+and its code belongs to no other function. If you put a label there, it leaves the place alone.
+
+In Linux programs, Ghidra sometimes lets a function start a few `nop` instructions too early, in the padding before it.
+It gets its name there. If Ghidra joined it with other code before it, it gets none.
 
 ## Modules
 
@@ -89,7 +94,8 @@ With a second one, a function that Ghidra did not recognize was created, and one
 - One transaction: a single Undo takes everything back. An error leaves nothing behind.
 - Names, comments and bookmarks that are already there always stay. The summary counts them.
 - A second run changes nothing.
-- Programs that were not made with Nuitka, onefile programs and unclear versions are not changed.
+- Programs that were not made with Nuitka, onefile programs, unclear versions and programs for other processors or
+  systems are not changed.
 - A damaged file is labeled as far as it could be read. Every comment then starts with
   `PARTIAL RESULT`, warning bookmarks (category `Nuitka`) mark the damage, the program information
   shows it, and the script says so.
@@ -105,8 +111,8 @@ number *n* is at `table + 8 * n`.
 
 A table is only used if its address is certain: the code shows it on the only path to the call,
 or it is the only value that the function ever gives to that register. The table must be aligned,
-lie in writable data of the program and not overlap another one, and all calls for one module must
-agree. Otherwise its constants get no label, and the summary says why.
+lie in writable data of the program and not overlap another one. If several calls load one module, those that show
+their table must agree. Otherwise its constants get no label, and the summary says why.
 
 `structure` is `CONFIRMED` if the blob was read without a problem and the calls name exactly the
 modules that the blob contains. `integrity` is a separate question: only a checksum can show that
@@ -180,7 +186,53 @@ measured at the same time.
 HTTPie is in the list of known libraries, so only `__main__` is a `USER_CANDIDATE` there. No rate was
 measured for the module classes.
 
-### Constants
+### Linux and macOS
+
+The same 8 samples with Python 3.12, built for both systems and both processors: GCC 16.2.1 for Linux x86-64, GCC 14.4 for
+Linux ARM64, and clang 23.1.7 with LLVM's linker for macOS. All were built on one Linux computer and none was run.
+Apple's own tools were not used.
+
+| | function | method | generator | coroutine | async generator | module start | wrong |
+|---|---|---|---|---|---|---|---|
+| Linux x86-64, 2.8.10 | 113/113 | 21/21 | 12/12 | 8/8 | 2/2 | 15/15 | 0 |
+| Linux x86-64, 4.4.4 | 115/115 | 21/21 | 7/12 | 8/8 | 2/2 | 16/16 | 0 |
+| Linux ARM64, 2.8.10 | 113/113 | 21/21 | 11/12 | 8/8 | 2/2 | 15/15 | 0 |
+| Linux ARM64, 4.4.4 | 115/115 | 21/21 | 11/12 | 8/8 | 2/2 | 16/16 | 0 |
+| macOS x86-64 and ARM64, 2.8.10, each | 113/113 | 21/21 | 12/12 | 8/8 | 2/2 | 15/15 | 0 |
+| macOS x86-64 and ARM64, 4.4.4, each | 115/115 | 21/21 | 12/12 | 8/8 | 2/2 | 16/16 | 0 |
+
+All names are `CONFIRMED`, except five in Linux ARM64 programs of 4.4.4. Four more Linux programs of 2.8.10 were built
+with link time optimization: 79 of 82 functions got a name, none was wrong. Missing are two module starts and a method.
+
+**These numbers are no independent test.** The rules were written with `s01`, `s03` and `s06`. The other five samples
+were kept back, but the rules were corrected twice after looking at them. The first results were:
+
+- `s02`, `s04` and `s07`: a wrong name in each of the two `s07` programs for macOS ARM64, where the function starts with a
+  real `nop`. In `s02` for Linux with 4.4.4, two functions and three generators had no name.
+- `s05` and `s08`, with the corrected rules: no wrong name, but in `s08` for Linux with 4.4.4 only 26 of 73 functions
+  (ARM64: 25), none of the 7 methods and not all generators had one. GCC had put the creating function into its
+  callers, so there was no call to read.
+- All constants of all five samples were right from the start.
+
+**A larger program.** HTTPie 3.2.4 with its libraries for Linux x86-64, Nuitka 4.4.4, 493 compiled modules, 41 MB. Nobody
+looked at it until the rules were finished. The script was too slow for it: the first try was stopped after 10 minutes
+without a result. The script was then made faster, and the results of the 68 small programs stayed the same. The
+first complete result is below. Unlike the Windows build, this one has the lexers of Pygments, about 260 of its modules:
+
+| function | method | generator | module start | named | wrong | constants |
+|---|---|---|---|---|---|---|
+| 604/604 | 1,742/1,742 | 321/321 | 493/493 | 100 % of 3,160 functions | 0 | 62,331/62,331 |
+
+All names are `CONFIRMED`. Ghidra's analysis took about 17 minutes and the script 80 seconds, with other programs being
+measured at the same time. There is no such test for ARM64 or macOS.
+
+| Constants | Slots | Labeled correctly | Wrong labels |
+|---|---|---|---|
+| Each of the 4 targets, 8 samples, Nuitka 2.8.10 | 4,506 | 4,506 | 0 |
+| Each of the 4 targets, 8 samples, Nuitka 4.4.4 | 4,546 | 4,546 | 0 |
+| 4 Linux programs with link time optimization, 2.8.10 | 2,216 | 2,216 | 0 |
+
+### Constants of Windows programs
 
 Ghidra 12.2 with default analysis, Python 3.12. The script got the program without symbols; its
 labels were then compared with the table addresses in the PDB (MSVC) or DWARF data (MinGW64) of the

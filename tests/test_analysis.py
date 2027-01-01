@@ -156,9 +156,9 @@ def test_unrelated_resource_with_the_same_number_is_not_nuitka():
     assert result["status"] == "NOT_NUITKA"
 
 
-@pytest.mark.parametrize("data", [b"", b"MZ", b"\x7fELF" + bytes(200), b"MZ" + b"\xff" * 300])
+@pytest.mark.parametrize("data", [b"", b"MZ", b"\x7fEL" + bytes(200), b"MZ" + b"\xff" * 300])
 def test_not_a_pe(data):
-    assert analyze(data)["status"] == "NOT_PE"
+    assert analyze(data)["status"] == "UNKNOWN_FORMAT"
 
 
 @pytest.mark.parametrize(
@@ -203,7 +203,7 @@ def test_json_is_strict_and_versioned(tmp_path):
         raise AssertionError(name)
 
     result = json.loads(text, parse_constant=refuse)
-    assert result["schema_version"] == nuitka_constants.SCHEMA_VERSION == 2
+    assert result["schema_version"] == nuitka_constants.SCHEMA_VERSION == 3
     assert result["file"]["name"] == "x.exe" and str(tmp_path) not in text
     assert result["totals"] == {"blocks": 2, "declared": 5, "decoded": 5}
 
@@ -256,3 +256,16 @@ def test_wiped_last_block_header_is_not_a_clean_end():
     assert analyze(data)["status"] == "OK"
     result = analyze(data[:at] + bytes(10) + data[at + 10:])
     assert result["status"] == "PARTIAL" and "constants_after_end" in codes(result)
+
+
+def test_search_time_for_names_grows_with_the_file_only():
+    """A run of bytes without any zero must not be searched again from every position."""
+    import time
+    from nuitka_constants.analysis import find_names
+    start = time.monotonic()
+    names = {b"mod", b"d", b"longer"}
+    assert list(find_names(b"x" * 5_000_000, names, False)) == list(find_names(b"x" * 5_000_000, names, True)) == []
+    data = b"mod\0" * 3 + b"xmod\0\0mod\0"
+    assert list(find_names(data, {b"mod"}, False)) == [(b"mod", 0), (b"mod", 4), (b"mod", 8), (b"mod", 18)]
+    assert list(find_names(data, {b"mod"}, True)) == [(b"mod", 0), (b"mod", 4), (b"mod", 8), (b"mod", 13), (b"mod", 18)]
+    assert time.monotonic() - start < 2

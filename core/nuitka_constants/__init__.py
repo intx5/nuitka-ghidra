@@ -1,4 +1,4 @@
-"""Read the constants that Nuitka stores in compiled Windows programs.
+"""Read the constants that Nuitka stores in compiled programs for Windows, Linux and macOS.
 
 The programs are only read, never run. The result is plain data for JSON.
 """

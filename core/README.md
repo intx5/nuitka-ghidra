@@ -1,6 +1,6 @@
 # nuitka_constants
 
-Reads the constants of a Nuitka program and writes them as JSON. Standard library only.
+Reads the constants of a Nuitka program for Windows, Linux or macOS and writes them as JSON. Standard library only.
 The program is only read, never run. The tests pass with Python 3.9 to 3.14.
 
 ```
@@ -19,7 +19,11 @@ Exit code: 0 everything was read, 2 read with problems, 1 nothing was read.
 | `AMBIGUOUS` | the format version is not clear; only values that both layouts agree on are given |
 | `ONEFILE` | extract the program first, see [Onefile programs](#onefile-programs) |
 | `NUITKA_NO_CONSTANTS` | Nuitka, but no readable constants |
-| `NOT_NUITKA`, `NOT_PE`, `UNSUPPORTED`, `TOO_LARGE` | nothing was read |
+| `NOT_NUITKA`, `UNKNOWN_FORMAT`, `UNSUPPORTED`, `TOO_LARGE` | nothing was read |
+
+`file.format` is `PE`, `ELF` or `Mach-O`, and `file.machine` is `x86-64` or `ARM64`. Windows programs for ARM64 and all
+32 bit programs are `UNSUPPORTED`. A universal macOS program holds one program per processor. Take one out first, for
+example with `lipo -thin arm64`.
 
 `version` keeps two questions apart:
 
@@ -77,6 +81,8 @@ which are read without unpickling. Python 3.12 where nothing else is said, Nuitk
 | 18 Windows programs used during development (16 with symbols or MinGW64, 2 normal) | 8,579 | all |
 | 4 held-out Windows programs, measured once: `s08_thirdparty`, MinGW64 `s06_nested` | 3,252 | all |
 | `s11_versions` (`s01` to `s09` in one program), Windows, Python 3.11.9 and 3.13.17 | 6,923 | all |
+| 68 small programs for Linux and macOS, x86-64 and ARM64 | 38,424 | all |
+| HTTPie 3.2.4 for Linux x86-64, Nuitka 4.4.4 | 62,331 | all |
 | `s01_class` and `s09_tags` with Nuitka 4.0.8 and 4.1.3, local Linux builds in a test PE | 1,718 | all |
 | `s09_tags` and about 490 standard library modules, local Linux builds in a test PE | 181,301 | all |
 

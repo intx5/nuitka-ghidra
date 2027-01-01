@@ -3,7 +3,7 @@
 import pytest
 
 from ghidra_env import state
-from makepe import ONLY_BODY, block, body, creating, inlined, loading_program, making_code, other_function
+from makepe import ONLY_BODY, assembled, block, body, creating, inlined, loading_program, making_code, other_function
 from test_ghidra import ARTIFACTS, BYTECODE, ghidra_started, opened, run  # noqa: F401  (fixtures)
 
 SLOTS = {
@@ -21,6 +21,9 @@ SLOTS = {
     "hostile": b"u{@url x}\xe2\x80\xaef\0",
     "code hostile": b"C\xc0\x01u{@url x}\xe2\x80\xaef\0\x14T\x01wq\x01",
     "names": b"T\x02aself\0avalue\0",
+    "genexpr": b"u<genexpr>\0",
+    "tick.genexpr": b"utick.<locals>.<genexpr>\0",
+    "code genexpr": b"C\xd1\x01u<genexpr>\0\x0cT\x01u.0\0\x01utick.<locals>\0",
 }
 AT = {name: index for index, name in enumerate(SLOTS)}
 CHAIN = BYTECODE + block("", 2, b"nl\x01") + block("__main__", len(SLOTS), b"".join(SLOTS.values()))
@@ -144,6 +147,86 @@ def test_generator_created_without_a_call_is_likely(opened, codes, numbers, expe
         assert comment(program, 5).endswith("body of a generator, line 9, name LIKELY]")
 
 
+FUNCTION, BODY = 0x78, 0x48  # where the two kinds of objects keep the address of the code
+RUN_OBJECT = (FUNCTION, 0, AT["run"], AT["Outer.run"], AT["code run"])
+TICK_OBJECT = (FUNCTION, 1, AT["tick"], AT["tick"], AT["code tick"])
+TICK_BODY_OBJECT = (BODY, 2, AT["tick"], AT["tick"], AT["code tick"])
+GENEXPR_OBJECT = (BODY, 3, AT["genexpr"], AT["tick.genexpr"], AT["code genexpr"])
+NAMES = {0: "nuitka::__main__::Outer::run", 1: "nuitka::__main__::tick", 2: "nuitka::__main__::tick__generator",
+         3: "nuitka::__main__::tick::genexpr__generator"}
+
+
+@pytest.mark.parametrize("calls, objects, named", [
+    ([], [RUN_OBJECT, TICK_OBJECT, TICK_BODY_OBJECT], [0, 1, 2]),
+    ([RUN, TICK], [TICK_BODY_OBJECT], [0, 1, 2]),  # another function than `tick` itself, so it is the body
+    ([RUN], [GENEXPR_OBJECT], [0, 3]),  # no function ever has this name
+    ([RUN], [TICK_BODY_OBJECT, GENEXPR_OBJECT], [0, 2, 3]),  # the same kind of object
+    ([RUN], [TICK_OBJECT], [0]),  # the function or its body?
+    ([RUN], [(BODY, 3, AT["genexpr"], None, AT["code genexpr"])], [0, 3]),  # one name is enough, as in a call
+    ([RUN], [(BODY, 3, AT["twin"], None, AT["code genexpr"])], [0]),  # another name
+    ([RUN], [(BODY, 3, AT["twin"], AT["twin"], AT["code genexpr"])], [0]),
+    ([RUN], [(FUNCTION, 3, AT["inner"], AT["inner"], AT["code inner"])], [0]),  # not the qualname
+])
+def test_objects_that_are_filled_without_a_call(opened, calls, objects, named):  # noqa: F811
+    """GCC can put the creating function into its callers. The code address, the names and the code object meet
+    in one object then."""
+    def more(*arguments):
+        creating(calls)(*arguments)
+        assembled(objects)(*arguments)
+
+    program = opened(loading_program(CHAIN, CALLS, more=more)[0])
+    run(program)
+    for number in {item[1] for item in [*calls, *objects]}:
+        if number in named:
+            assert name(program, number) == NAMES[number] and "name CONFIRMED" in comment(program, number)
+        else:
+            assert name(program, number).startswith("FUN_")
+
+
+def test_two_objects_with_one_name_in_one_line(opened):  # noqa: F811
+    """Such as two lambdas. They are two functions, not a function and its body."""
+    objects = [RUN_OBJECT, (FUNCTION, 3, *RUN_OBJECT[2:]), TICK_OBJECT, TICK_BODY_OBJECT]
+    program = opened(loading_program(CHAIN, CALLS, more=assembled(objects))[0])
+    run(program)
+    assert [name(program, number).partition("_140")[0] for number in (0, 1, 2)] == [NAMES[number] for number in (0, 1, 2)]
+    assert name(program, 3).startswith(NAMES[0]) and "function, line 52, name CONFIRMED" in comment(program, 3)
+
+
+@pytest.mark.parametrize("objects, named", [
+    ([RUN_OBJECT, TICK_OBJECT], [0, 1]),
+    ([RUN_OBJECT], []),  # which one of the two addresses is the code?
+])
+def test_helper_that_every_object_points_to(opened, objects, named):  # noqa: F811
+    program = opened(loading_program(CHAIN, CALLS, more=assembled(objects, helper=4))[0])
+    run(program)
+    for number in [item[1] for item in objects] + [4]:
+        assert name(program, number) == NAMES[number] if number in named else name(program, number).startswith("FUN_")
+    assert comment(program, 4) is None
+
+
+def test_known_body_leaves_no_guess_for_another_function(opened):  # noqa: F811
+    """Without a call, a function with one generator and one unknown address tells its name. Here are two addresses."""
+    def more(*arguments):
+        creating([RUN, TICK])(*arguments)
+        assembled([TICK_BODY_OBJECT])(*arguments)
+        inlined([], [5])(*arguments)
+
+    program = opened(loading_program(CHAIN, CALLS, more=more)[0])
+    run(program)
+    assert name(program, 2) == NAMES[2]
+    assert name(program, 5).startswith("FUN_") and comment(program, 5) is None
+
+
+def test_object_of_which_only_the_code_object_is_known_is_likely(opened):  # noqa: F811
+    def more(*arguments):
+        creating([RUN])(*arguments)
+        assembled([(BODY, 3, None, None, AT["code genexpr"])])(*arguments)
+
+    program = opened(loading_program(CHAIN, CALLS, more=more)[0])
+    run(program)
+    assert name(program, 3) == NAMES[3] and "name LIKELY" in comment(program, 3)
+
+
 def test_other_calls_with_a_function_and_a_text_mean_nothing(opened):  # noqa: F811
     def more(*arguments):
         creating([RUN, TICK])(*arguments)
@@ -189,10 +272,15 @@ def test_function_that_ghidra_did_not_recognize_is_created(opened):  # noqa: F81
     assert "4 functions named, 2 of them created" in report.summary()
 
 
-def test_creating_call_is_only_known_from_a_recognized_function(opened):  # noqa: F811
+def test_creating_call_is_known_from_the_start_of_a_module(opened):  # noqa: F811
+    """GCC for Linux leaves programs in which Ghidra recognizes no Python function at all."""
     program = program_with(opened, RUN, TICK, TICK_BODY)
-    forget(program, 2)
-    assert run(program).created == 0 and function(program, 2) is None
+    for number in (0, 1, 2):
+        forget(program, number)
+    report = run(program)
+    assert [name(program, number) for number in (0, 1, 2)] == [
+        "nuitka::__main__::Outer::run", "nuitka::__main__::tick", "nuitka::__main__::tick__generator"]
+    assert (report.named, report.created, report.not_understood) == (3, 3, 0)
 
 
 def test_one_undo_takes_back_a_created_function(opened):  # noqa: F811
@@ -210,6 +298,26 @@ def test_one_undo_takes_back_a_created_function(opened):  # noqa: F811
     assert not run(program).changed and state(program) == after
     program.undo()
     assert state(program) == before
+
+
+def test_function_that_ghidra_starts_at_the_padding_before_it(opened):  # noqa: F811
+    """After a call that does not come back, Ghidra goes on into the padding and the next function."""
+    from ghidra.app.cmd.disassemble import DisassembleCommand
+    from ghidra.app.cmd.function import CreateFunctionCmd
+    data = bytearray(loading_program(CHAIN, [*CALLS[:2], ("__main__", 0x100, 0)], more=creating([RUN, TICK, TICK_BODY]))[0])
+    at = data.index(b"\xb8\x02\0\0\0\xc3")
+    data[at - 2:at] = b"\x90\x90"
+    program = opened(bytes(data))
+    start, before = function(program, 2).getEntryPoint(), function(program, 2).getEntryPoint().subtract(2)
+    transaction = program.startTransaction("as Ghidra does on ARM64")
+    program.getFunctionManager().removeFunction(start)
+    assert DisassembleCommand(before, None, True).applyTo(program) and CreateFunctionCmd(before).applyTo(program)
+    program.endTransaction(transaction, True)
+    found = program.getFunctionManager().getFunctionContaining(start)
+    assert found.getEntryPoint() == before
+    report = run(program)
+    assert str(found.getName(True)) == "nuitka::__main__::tick__generator" and "CONFIRMED" in str(found.getComment())
+    assert report.created == 0 and function(program, 2) is None
 
 
 @pytest.mark.parametrize("creations", [
@@ -236,6 +344,22 @@ def test_other_use_of_the_address_creates_no_function(opened):  # noqa: F811
     forget(program, 1)
     report = run(program)
     assert (report.named, report.created, report.not_understood) == (1, 0, 1) and function(program, 1) is None
+
+
+def test_nop_at_the_start_of_a_function_is_no_padding(opened):  # noqa: F811
+    """Linkers for macOS write NOP over instructions that are not needed. The program uses its address."""
+    def more(relative, code, data_rva):
+        creating([RUN, TICK])(relative, code, data_rva)
+        relative(b"\x48\x8d\x0d", body(1))  # another use, so the name is in doubt
+        code.extend(b"\x31\xd2\x45\x31\xc0")
+        relative(b"\xe8", body(10))
+
+    data = bytearray(loading_program(CHAIN, CALLS, more=more)[0])
+    at = data.index(b"\xb8\x01\0\0\0\xc3")
+    data[at:at + 7] = b"\x90\xb8\x01\0\0\0\xc3"
+    program = opened(bytes(data))
+    run(program)
+    assert name(program, 1) == "nuitka::__main__::tick" and "name LIKELY" in comment(program, 1)
 
 
 def test_uncertain_structure_creates_no_function(opened):  # noqa: F811
@@ -422,7 +546,7 @@ def test_search_for_one_module_start_keeps_the_others():
 
     finder = FunctionFinder.__new__(FunctionFinder)
     finder.unrecognized, known = {}, []
-    finder.flow = SimpleNamespace(address=lambda value: value, add_function=lambda *function: known.append(function))
+    finder.flow = SimpleNamespace(address=lambda value: value, add_functions=lambda bodies: known.extend(bodies.items()))
     finder.loader = SimpleNamespace(strings={b"first": ["first"], b"second": ["second"]})
     finder._table_words = lambda text: [(0, 1, 0x1000)]
     finder._is_unrecognized = lambda entry: finder.unrecognized.setdefault(entry, Body(["call of first"])) is not None
@@ -430,6 +554,72 @@ def test_search_for_one_module_start_keeps_the_others():
     assert finder._unrecognized_start(b"first", call("call of first")) == 0x1000
     assert finder._unrecognized_start(b"second", call("call of second")) is None
     assert list(finder.unrecognized) == [0x1000] == [entry for entry, _ in known]
+
+
+def test_entry_of_another_module_is_not_read(opened):  # noqa: F811
+    """The entries of the table stand one after the other, so the next start function is near, too."""
+    from types import SimpleNamespace
+    from nuitka_labels.functions import FunctionFinder
+    finder = FunctionFinder.__new__(FunctionFinder)
+    finder.entries, finder.listing = {}, SimpleNamespace(getInstructionAt=lambda place: None)
+    finder.references = SimpleNamespace(getReferencesTo=lambda text: [SimpleNamespace(getFromAddress=lambda: 0)])
+    finder._word = lambda place, number: {1: 0x5000, 5: 0x1000}.get(number, 0)
+    assert finder._entry_points_to("name", {0x1000: "start of the next module"}) is None
+    assert finder._entry_points_to("name", {0x5000: "start"}) == 0x5000
+
+
+WINDOWS, LINUX, ARM = (0x20, 0x28, 0x30, 0x38), (0, 8, 0x10, 0x18), ("x6", "x7", 0, 8)
+
+
+@pytest.mark.parametrize("places, sizes, expected", [
+    (WINDOWS, ["qword", "dword", "dword", "dword"], WINDOWS[1:]),
+    (WINDOWS, ["dword"], WINDOWS[:1]),
+    (WINDOWS, ["qword", "dword", "dword"], ()),  # is the second number kwonly or posonly?
+    (WINDOWS, None, WINDOWS[1:]),
+    (ARM, ["qword", "dword", "dword", "dword"], ARM[1:]),
+    (ARM, ["dword"], ARM[:1]),
+    (ARM, ["dword", None, "qword"], ()),  # something else on the stack
+    (ARM, None, ()),
+    (LINUX, ["push"] * 4, LINUX[1:]),
+    (LINUX, ["push"], LINUX[:1]),
+    (LINUX, ["push"] * 2, ()),  # PUSH does not show the size, so it is not clear what is left out
+    (LINUX, ["push"] * 3, ()),
+    (LINUX, ["qword", "dword", "dword", "dword"], LINUX[1:]),
+    (LINUX, ["push", "dword", "push", "push"], ()),
+    (LINUX, None, ()),
+])
+def test_places_of_the_numbers_of_a_code_object(opened, places, sizes, expected):  # noqa: F811
+    from types import SimpleNamespace
+    from nuitka_labels.functions import FunctionFinder
+    finder = FunctionFinder.__new__(FunctionFinder)
+    finder.places = (None,) * 6 + places
+    finder.flow = SimpleNamespace(writes_all=places is WINDOWS, stored=lambda call: None if sizes is None else {
+        place: size for place, size in zip(places, sizes) if size})
+    assert finder._places_of_counts(None) == expected
+
+
+@pytest.mark.parametrize("modules, expected", [((b"mod", b"mod"), ["mod"]), ((b"mod", b"other"), [])])
+def test_module_start_that_loads_the_constants_itself_and_in_a_helper(modules, expected):
+    """GCC does both in one function. It must be in the plan once, and not at all with two names."""
+    from types import SimpleNamespace
+    from nuitka_labels.functions import FunctionFinder
+
+    class Place(int):
+        getOffset = int.__int__
+
+    start, helper = Place(0x1000), Place(0x2000)
+    finder = FunctionFinder.__new__(FunctionFinder)
+    finder.starts = {start: {modules[0]}, helper: {modules[1]}}
+    finder.homes = {start: modules[0].decode(), helper: modules[1].decode()}
+    finder.used, finder.unrecognized, finder.entries, finder.certain = {}, {start: "code"}, {}, True
+    finder.loader = SimpleNamespace(strings={name: [name] for name in modules})
+    kind = SimpleNamespace(isCall=lambda: True)
+    finder.references = SimpleNamespace(getReferencesTo=lambda place: [SimpleNamespace(
+        getFromAddress=lambda: "in start", getReferenceType=lambda: kind)] if place == helper else [])
+    finder.listing = SimpleNamespace(getInstructionAt=lambda place: place)
+    finder._function_start = lambda instruction: start
+    finder._table_words = lambda text: [(0, 1, 0x1000)]
+    assert [(item.address, item.module) for item in finder._module_starts()] == [(start, module) for module in expected]
 
 
 def test_module_start_needs_the_table_of_modules(opened):  # noqa: F811
@@ -440,7 +630,9 @@ def test_module_start_needs_the_table_of_modules(opened):  # noqa: F811
 
 
 @pytest.mark.parametrize("name", ["s03_async-nuitka-2.8.10-msvc", "s03_async-nuitka-2.8.10-mingw64",
-                                  "s01_class-nuitka-4.4.4-mingw64", "s11_versions-nuitka-4.4.4-msvc-py3.13.17"])
+                                  "s01_class-nuitka-4.4.4-mingw64", "s11_versions-nuitka-4.4.4-msvc-py3.13.17",
+                                  "s01_class-nuitka-2.8.10-linux-x86_64", "s01_class-nuitka-2.8.10-linux-arm64-lto",
+                                  "s03_async-nuitka-2.8.10-macos-arm64", "s03_async-nuitka-4.4.4-macos-x86_64"])
 def test_real_build_against_its_symbols(tmp_path, name):  # noqa: F811
     from measure_functions import compare, measure
     if not (ARTIFACTS / name).is_dir():

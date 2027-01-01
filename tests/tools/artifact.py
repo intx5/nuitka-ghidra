@@ -31,6 +31,25 @@ class ArtifactError(Exception):
     """The build output breaks a rule that the ground truth depends on."""
 
 
+def test_file(folder: Path) -> Path:
+    """The program without symbols."""
+    (found,) = (Path(folder) / "test").iterdir()
+    return found
+
+
+def image_base(program: Path) -> int:
+    """The address that all addresses in the symbols of a program count from."""
+    data = Path(program).read_bytes()
+    if data[:2] == b"MZ":
+        with pefile.PE(data=data, fast_load=True) as pe:
+            return pe.OPTIONAL_HEADER.ImageBase
+    if data[:4] == b"\xcf\xfa\xed\xfe":
+        return 0x100000000  # every 64 bit Mach-O program
+    if data[:4] != b"\x7fELF" or struct.unpack_from("<H", data, 16)[0] != 3:
+        raise ArtifactError("not a PE, Mach-O or position independent ELF program")
+    return 0
+
+
 def sha256(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 

@@ -24,6 +24,8 @@ code is copied into this repository. For 4.x, the source was read only to learn 
 - **[W]** seen in our first 20 Windows x86-64 builds, Python 3.12.10: all 8 samples with
   MSVC and 2 samples with MinGW64, each with both versions. Section 7 lists the
   compilers.
+- **[O]** seen in our builds for Linux and macOS, on x86-64 and ARM64, Python 3.12.10, with both
+  versions. All were made on one Linux computer. Section 7 says how.
 
 The programs were compiled and read, never executed.
 
@@ -38,6 +40,17 @@ The programs were compiled and read, never executed.
 
 For one sample and version, MSVC and MinGW64 programs hold the same blob, byte for
 byte [W].
+
+Programs for Linux and macOS have no resources. The blocks are the same, and the header of 2.8.10 stands directly
+before them, too [O]:
+
+| | 2.8.10 | 4.4.4 |
+|---|---|---|
+| Linux | header and blocks in `.rodata`, or in `.data` [O] | blocks in `.rodata`, or in `.data` [O] |
+| macOS | header and blocks in a section and segment of their own, `constants,constants` [O] | blocks in `constant_bin,constant_bin` [O] |
+
+On Linux, the way in which the C compiler includes the file decides the section. It was `.data` in the ARM64 builds
+with link time optimization, and `.rodata` in all others [O]. The section does not show the version: only the header does.
 
 The change happened inside the 4.x series. Of the tags that were checked (2.0,
 2.4.8, 2.8.10, 4.0, 4.0.8, 4.1.3, 4.2.2, 4.3.5, 4.4.4), the header and the
@@ -227,6 +240,17 @@ What the stripped Windows programs show [W]:
 - The same name can be passed by more than one call. `__main__` and `.bytecode` have
   two each.
 
+On Linux and macOS, the calls are the same, with the arguments in the registers of these systems [O]:
+
+| | 1st to 8th argument | after that, at the call |
+|---|---|---|
+| x86-64, Linux and macOS | `rdi`, `rsi`, `rdx`, `rcx`, `r8`, `r9` | `[rsp]`, `[rsp + 8]`, ..., often written with `push` |
+| ARM64, Linux | `x0` to `x7` | `[sp]`, `[sp + 8]`, ... |
+| ARM64, macOS | `x0` to `x7` | the same, but a 32 bit number takes only 4 bytes |
+
+Linkers for Linux store a text that is the end of another one only once [O]. So a block name can be the end of a longer
+text in the program, with no zero byte before it.
+
 ## 6. Function names
 
 Functions are created in `MAKE_FUNCTION_...` helpers in the C code [L]. In the
@@ -272,12 +296,27 @@ The code object is a second, separate source for the name:
 - 2.8.10: a variable that is written once, when the module starts, with the result of
   `makeCodeObject(filename, line, flags, name, qualname, varnames, freevars, argcount, kwonly, posonly)`.
 
+GCC leaves out arguments that are the same in all calls, so the ones after them move to other places [W] [O]. It can
+also make a second copy of a creating function for some of the calls [O].
+
+With 4.4.4 on Linux, GCC puts `Nuitka_Function_New` and `Nuitka_Generator_New` into many of their callers, so there is
+no call at all [O]. The caller then fills the new object itself. These offsets were seen with Python 3.12 on
+x86-64 and ARM64:
+
+| | code | name | qualname | code object | address of a helper |
+|---|---|---|---|---|---|
+| function | `0x78` | `0x18` | `0xb8` | `0x30` | `0x80` |
+| generator | `0x48` | `0x18` | `0x28` | `0x58` | |
+
+The qualname is often read on one of two ways, because the creating function takes the name if it is `NULL`. On x86-64,
+GCC can write the name together with another value from a 16 byte register.
+
 If a program creates only one generator, the body is not an argument [W]. MSVC makes a version of
 `Nuitka_Generator_New` that contains its address. GCC puts the whole function into its only caller.
 
 ### Module table
 
-The program has one table with all modules [W]. The start function of a compiled module is
+The program has one table with all modules [W] [O]. The start function of a compiled module is
 `modulecode_...` (2.8.10) or `module_code_...` (4.4.4). It loads the constants itself or, in larger
 modules, calls a small function that does.
 
@@ -305,6 +344,23 @@ The C name spells `$` as `$$36$` in 2.8.10 and as `$` in 4.4.4 [L]:
 | Symbols with `--unstripped` | separate PDB file | inside the EXE |
 | Link-time optimization | yes, both versions | yes in 4.4.4, no sign of it in 2.8.10 |
 | Functions with identical code | one shared address | two addresses |
+
+### Builds for Linux and macOS
+
+All of them were made on one Linux computer with `tests/tools/build_other.py` [O]. None was run.
+
+| Target | C compiler | Linker |
+|---|---|---|
+| Linux, x86-64 | GCC 16.2.1 of the system | GNU ld |
+| Linux, ARM64 | GCC 14.4 from conda-forge, as a cross compiler | GNU ld |
+| macOS, both | clang 23.1.7 | `ld64.lld` 23.1.7 of LLVM |
+
+**The macOS programs were not made with Apple's tools**, and Nuitka ran on Linux. It wrote the same C code and called the
+compiler as for the target, but its last steps after linking did not finish. With Apple's compiler and
+linker, details can differ.
+
+With the Python that we used, Nuitka 2.8.10 turns link time optimization off on Linux. The Pythons of several Linux
+distributions turn it on, so some builds were repeated with `--lto=yes` (names with `-lto`).
 
 ### MSVC flags
 
@@ -412,7 +468,7 @@ Ghidra side. A core result for 4.4.4 therefore starts as LIKELY.
 The blob has no stored length in 4.4.4, so its end is where the next bytes no longer
 form a block. In all 10 builds, the blob is followed by zero bytes up to the next
 multiple of 8, and then directly by unrelated data such as pointers or strings [W].
-Neither is a valid block there: an all-zero start gives a block of size 0, and a block
+On Linux, the bytes after the blob can be anything [O]. An all-zero start gives a block of size 0, and a block
 has at least 3 bytes. Other data could still look like a block by chance, so check 3
 also guards the end.
 
@@ -474,5 +530,6 @@ tried only with payloads that we made.
 - UNVERIFIED: `e` and `R` in 4.4.4 need a Python version with a builtin `frozendict`, which 3.12
   does not have.
 - ClangCL builds and other values of `NUITKA_RESOURCE_MODE`.
+- Programs for macOS made with Apple's tools, and onefile programs for Linux and macOS.
 - With Python 3.11.9 and 3.13.17, one program was built per Nuitka version, with MSVC. All its constants
   were read correctly without a change to the parser. Other Python versions were not tried.

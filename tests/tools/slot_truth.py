@@ -1,7 +1,7 @@
 """The real address of each module's constant table, from the symbols of a build.
 
 Nothing here comes from our own code: MSVC tables are read from the PDB, where every
-module is its own object file, and MinGW64 tables from DWARF or the symbol table.
+module is its own object file, and all others from DWARF or the symbol table.
 """
 
 import json
@@ -9,6 +9,8 @@ import re
 import subprocess
 
 import pefile
+
+import artifact
 
 _PDB_MODULE = re.compile(r"^\s*Mod \d+ \| `(.*)`")
 _TABLES = ("mod_consts", "global_constants", "bytecode_data")
@@ -51,23 +53,29 @@ def from_pdb(pdb, pe):
     return found
 
 
-def from_gcc(program, pe):
+def from_gcc(program, base):
     """LTO merges the object files, so the module is the source file that declares the table."""
-    base = pe.OPTIONAL_HEADER.ImageBase
-    entries, entry = [], {}
+    entries, entry = {}, {}
     for line in _lines("llvm-dwarfdump", "--debug-info", str(program)):
-        if "DW_TAG_" in line:
+        if match := re.match(r"0x([0-9a-f]+):\s+(?:DW_TAG_(\w+)|NULL)", line):
             entry = {}
-            if "DW_TAG_variable" in line:
-                entries.append(entry)
+            if match[2] == "variable":
+                entries[int(match[1], 16)] = entry
         elif match := re.match(r'\s+DW_AT_(name|decl_file)\s+\("(.*)"\)', line):
             entry[match[1]] = match[2]
+        elif match := re.match(r"\s+DW_AT_(?:abstract_origin|specification)\s+\(0x([0-9a-f]+) ", line):
+            entry["origin"] = int(match[1], 16)
         elif match := re.match(r"\s+DW_AT_location\s+\(DW_OP_addr 0x([0-9a-f]+)\)", line):
             entry["address"] = int(match[1], 16)
     found = {}
-    for entry in entries:
-        if entry.get("name") in _TABLES and "address" in entry:
-            module, rva = _module(entry["name"], entry["decl_file"]), entry["address"] - base
+    for entry in entries.values():
+        if "address" not in entry:
+            continue
+        described = entry
+        while "name" not in described and described.get("origin") in entries:  # the address can stand apart
+            described = {**entries[described["origin"]], **{k: v for k, v in described.items() if k == "decl_file"}}
+        if described.get("name") in _TABLES:
+            module, rva = _module(described["name"], described["decl_file"]), entry["address"] - base
             assert module is not None and found.get(module, rva) == rva, entry
             found[module] = rva
     return found
@@ -76,5 +84,8 @@ def from_gcc(program, pe):
 def tables(folder):
     manifest = json.loads((folder / "manifest.json").read_text("utf-8"))
     symbols = folder / "truth" / manifest["same_build"]["symbols"]
-    with pefile.PE(str(folder / "test" / f"{manifest['sample']}.exe"), fast_load=True) as pe:
-        return (from_pdb if symbols.suffix == ".pdb" else from_gcc)(symbols, pe)
+    program = artifact.test_file(folder)
+    if symbols.suffix != ".pdb":
+        return from_gcc(symbols, artifact.image_base(program))
+    with pefile.PE(str(program), fast_load=True) as pe:
+        return from_pdb(symbols, pe)

@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- Programs for Linux (ELF) and macOS (Mach-O) are supported, each for x86-64 and ARM64. The small samples have no wrong
+  name, and HTTPie for Linux x86-64 is named completely. Programs made with Apple's own tools were not tried.
+- Functions whose creating call the compiler left out are named from the object that the program fills for them.
+- Onefile programs for Linux and macOS cannot be extracted yet.
+
 ## 0.1.2 (2026-12-31)
 
 - Programs made with MinGW64: in our first one with coroutines, 0.1.1 named only 3 of 30 functions with Nuitka

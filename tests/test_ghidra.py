@@ -227,6 +227,27 @@ def test_table_address_kept_in_a_register(opened):
     assert names_at(program, tables + 0x180) == ["nuitka::.bytecode::blob_3_bytes"]
 
 
+def test_one_certain_call_is_enough_for_a_table(opened):
+    """A call whose table is not clear says nothing against the table that another call gives the same block to."""
+    calls = [*CALLS[:3], ("__main__", None, 0)]
+    report = run(opened(loading_program(CHAIN, calls)[0]))
+    assert report.labeled == 6 and [s.module for s in report.skipped] == [".bytecode"]
+    assert report.structure == "CONFIRMED"
+
+
+@pytest.mark.parametrize("writable, labeled", [(True, 6), (False, 2)])
+def test_table_in_two_blocks_of_memory(opened, writable, labeled):
+    """Ghidra can cut the data of a Mach-O program into several blocks."""
+    data, tables = loading_program(CHAIN, CALLS)
+    program = opened(data)
+    memory, middle = program.getMemory(), program.getImageBase().add(tables + 0x108)
+    transaction = program.startTransaction("as Ghidra does")
+    memory.split(memory.getBlock(middle), middle)
+    memory.getBlock(middle).setWrite(writable)
+    program.endTransaction(transaction, True)
+    assert run(program).labeled == labeled
+
+
 def test_table_address_in_read_only_memory(opened):
     """GCC reaches some tables through a constant pointer (.refptr)."""
     calls = [("", 0, 0), (".bytecode", None, 0), ("__main__", ("const", 0x100), 0)]
@@ -317,16 +338,6 @@ def test_the_script_itself(opened):
     assert "Unknown arguments" in output and state(program) == before
 
 
-def test_search_time_grows_with_the_file_only():
-    """A run of bytes without any zero must not be searched again from every position."""
-    import time
-    from nuitka_labels.loader import c_strings
-    start = time.monotonic()
-    assert list(c_strings(b"x" * 5_000_000, {b"mod"})) == []
-    assert list(c_strings(b"mod\0" * 3 + b"xmod\0\0mod", {b"mod"})) == [(b"mod", 0), (b"mod", 4), (b"mod", 8)]
-    assert time.monotonic() - start < 2
-
-
 def test_too_large_file_is_not_read(opened, monkeypatch):
     import nuitka_labels.program as module
     from nuitka_constants import Limits
@@ -340,7 +351,8 @@ def test_too_large_file_is_not_read(opened, monkeypatch):
 ARTIFACTS = Path(__file__).resolve().parent.parent / "artifacts"
 
 
-@pytest.mark.parametrize("name", ["s03_async-nuitka-2.8.10-msvc", "s03_async-nuitka-4.4.4-msvc"])
+@pytest.mark.parametrize("name", ["s03_async-nuitka-2.8.10-msvc", "s03_async-nuitka-4.4.4-msvc",
+                                  "s03_async-nuitka-2.8.10-linux-arm64-lto", "s03_async-nuitka-2.8.10-macos-x86_64"])
 def test_real_build_against_its_symbols(tmp_path, name):
     if not (ARTIFACTS / name).is_dir():
         pytest.skip("needs the build artifacts")

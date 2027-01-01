@@ -47,8 +47,8 @@ samples it is a DLL.
 
 ## Not supported
 
-Programs made with `--onefile-as-archive` or in Nuitka's debug mode, and versions of Nuitka with another
-format. The command then stops and says so.
+Onefile programs for Linux and macOS, programs made with `--onefile-as-archive` or in Nuitka's debug mode, and
+versions of Nuitka with another format. The command then stops and says so.
 
 ## If it does not work
 

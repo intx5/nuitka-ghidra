@@ -15,6 +15,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(ROOT / "core"), str(ROOT / "ghidra"), str(ROOT / "tests" / "tools")]
 
 import function_truth  # noqa: E402
+import artifact  # noqa: E402
 import ghidra_env  # noqa: E402
 import truth  # noqa: E402
 
@@ -57,14 +58,19 @@ def names_in(program):
         name = str(function.getName(True))
         if match or name.startswith("nuitka::"):
             lines = str(text).split("\n")
-            found[function.getEntryPoint().subtract(program.getImageBase())] = (
+            # Ghidra lets some functions start at the padding before them, which nothing in the program points to.
+            start = function.getEntryPoint()
+            if not any(not item.getReferenceType().isFlow() for item in program.getReferenceManager().getReferencesTo(start)):
+                while str(program.getListing().getInstructionAt(start).getMnemonicString()).lower() == "nop":
+                    start = program.getListing().getInstructionAt(start).getNext().getAddress()
+            found[start.subtract(program.getImageBase())] = (
                 name if name.startswith("nuitka::") else "", lines[0], match and match[1], match and match[2])
     return found
 
 
 def measure(folder, projects):
     from nuitka_labels.program import make_plan, write_plan
-    exe = next((folder / "test").glob("*.exe"))
+    exe = artifact.test_file(folder)
     named = projects / folder.name / f"{folder.name}.exe"
     if not named.exists():
         named.parent.mkdir(parents=True)

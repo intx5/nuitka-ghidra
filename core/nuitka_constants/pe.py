@@ -1,28 +1,24 @@
 """The few parts of a PE file that are needed to find the constants."""
 
 import struct
-from dataclasses import dataclass
 
-MACHINE_X64 = 0x8664
+from .image import OTHER, X86_64, BadImage, Image, Section
+
+_MACHINE_X64 = 0x8664
 RT_RCDATA = 10
 
 _MAX_SECTIONS = 96
 _MAX_RESOURCES = 4096
 
 
-class NotPE(Exception):
+class NotPE(BadImage):
     pass
 
 
-@dataclass
-class Section:
-    name: str
-    rva: int
-    offset: int
-    size: int  # bytes that are really in the file
+class PE(Image):
+    kind = "PE"
+    shares_endings = False
 
-
-class PE:
     def __init__(self, data):
         self.data = data
         try:
@@ -37,15 +33,16 @@ class PE:
         header = struct.unpack_from("<I", data, 0x3C)[0]
         if data[header:header + 4] != b"PE\0\0":
             raise NotPE("no PE signature")
-        self.machine, count = struct.unpack_from("<HH", data, header + 4)
+        machine, count = struct.unpack_from("<HH", data, header + 4)
         optional_size = struct.unpack_from("<H", data, header + 20)[0]
         optional = header + 24
         magic = struct.unpack_from("<H", data, optional)[0]
         if magic not in (0x10B, 0x20B):
             raise NotPE("unknown optional header")
-        self.is_64 = magic == 0x20B
-        self.image_base = struct.unpack_from("<Q" if self.is_64 else "<I", data, optional + (24 if self.is_64 else 28))[0]
-        directories = optional + (112 if self.is_64 else 96)
+        wide = magic == 0x20B
+        self.machine = X86_64 if wide and machine == _MACHINE_X64 else OTHER
+        self.image_base = struct.unpack_from("<Q" if wide else "<I", data, optional + (24 if wide else 28))[0]
+        directories = optional + (112 if wide else 96)
         self._resources = (0, 0)
         if struct.unpack_from("<I", data, directories - 4)[0] > 2:
             self._resources = struct.unpack_from("<II", data, directories + 16)
@@ -54,14 +51,7 @@ class PE:
         self.sections = []
         for number in range(count):
             name, _, rva, size, offset = struct.unpack_from("<8sIIII", data, optional + optional_size + 40 * number)
-            size = max(0, min(size, len(data) - offset))
-            self.sections.append(Section(name.rstrip(b"\0").decode("latin-1"), rva, offset, size))
-
-    def section_at(self, offset):
-        for section in self.sections:
-            if section.offset <= offset < section.offset + section.size:
-                return section
-        return None
+            self.sections.append(Section(name.rstrip(b"\0").decode("latin-1"), rva, offset, self.present(offset, size)))
 
     def offset(self, rva):
         for section in self.sections:

@@ -10,6 +10,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(ROOT / "core"), str(ROOT / "tests" / "tools")]
 
+import artifact  # noqa: E402
 import consttruth  # noqa: E402
 from nuitka_constants import analyze_file  # noqa: E402
 
@@ -50,7 +51,7 @@ def measure(program, truth_folder):
 
 
 def program_of(folder):
-    return next((Path(folder) / "test").glob("*.exe")), Path(folder) / "truth" / "build"
+    return artifact.test_file(folder), Path(folder) / "truth" / "build"
 
 
 if __name__ == "__main__":

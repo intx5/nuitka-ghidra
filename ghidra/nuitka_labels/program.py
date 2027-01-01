@@ -213,7 +213,7 @@ def _checked_tables(program, report, found):
         if reason:
             report.skipped.append(Skipped(block["name"], reason))
         else:
-            tables[number] = next(iter(places))
+            tables[number] = next(iter(places - {None}))
     blocks = report.result["blocks"]
     ordered = sorted(tables, key=lambda n: tables[n].getOffset())
     overlapping, reach, holder = set(), -1, None
@@ -232,18 +232,23 @@ def _checked_tables(program, report, found):
 
 
 def _table_problem(program, places, count):
-    if None in places:
+    places = places - {None}  # one call that shows the table is enough
+    if not places:
         return "the code does not show the address of its table directly"
     if len(places) != 1:
         return "it is loaded into different tables"
     address = next(iter(places))
     if address.getOffset() % POINTER:
         return "its table is not aligned"
-    memory = program.getMemory()
-    block = memory.getBlock(address)
-    if (block is None or not block.isWrite() or block.isExecute() or block.isOverlay() or block.isArtificial()
-            or block.getEnd().subtract(address) + 1 < POINTER * count):
-        return "its table is not in writable data of the program"
+    left = POINTER * count
+    while left > 0:  # Ghidra cuts some data into several blocks
+        block = program.getMemory().getBlock(address)
+        if block is None or not block.isWrite() or block.isExecute() or block.isOverlay() or block.isArtificial():
+            return "its table is not in writable data of the program"
+        left -= block.getEnd().subtract(address) + 1
+        address = block.getEnd().next()
+        if address is None and left > 0:
+            return "its table is not in writable data of the program"
     return None
 
 

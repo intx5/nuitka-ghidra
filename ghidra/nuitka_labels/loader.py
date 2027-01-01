@@ -1,11 +1,12 @@
 """Find the calls that load the constants of each module."""
 
-import re
 from collections import defaultdict
 
 import jpype
 
-from .flow import Flow
+from nuitka_constants.analysis import find_names, is_program
+
+from .flow import make_flow
 
 _MAX_NAME = 4096
 _MAX_STEPS = 64
@@ -14,7 +15,7 @@ _MAX_STEPS = 64
 def original_file(program, limit):
     """The bytes of the imported file, as Ghidra keeps them. None if they are too many."""
     for stored in program.getMemory().getAllFileBytes():
-        if stored.getSize() < 2 or bytes(b & 0xFF for b in (stored.getOriginalByte(0), stored.getOriginalByte(1))) != b"MZ":
+        if stored.getSize() < 4 or not is_program(bytes(stored.getOriginalByte(at) & 0xFF for at in range(4))):
             continue
         if stored.getSize() > limit:
             return None
@@ -22,13 +23,6 @@ def original_file(program, limit):
         stored.getOriginalBytes(0, buffer)
         return memoryview(buffer).tobytes()
     return b""
-
-
-def c_strings(data, wanted):
-    """(text, offset) of every wanted text that stands between zero bytes."""
-    for match in re.finditer(rb"(?<![^\0])[^\0]+", data):
-        if match.end() < len(data) and match.group() in wanted:
-            yield match.group(), match.start()
 
 
 def raw_name(block):
@@ -42,7 +36,8 @@ class Loader:
         self.program, self.data, self.result, self.monitor = program, data, result, monitor
         self.memory, self.listing = program.getMemory(), program.getListing()
         self.references = program.getReferenceManager()
-        self.flow = Flow(program)
+        self.flow = make_flow(program, result["file"]["format"])
+        _, self.table_place, self.name_place, *_ = self.flow.places
         self.loader, self.problem = None, ""
         self.tables = defaultdict(set)  # raw name -> table addresses, None if unknown
         self.calls = defaultdict(list)  # raw name -> call instructions
@@ -56,7 +51,7 @@ class Loader:
             self.strings[name].append(text)
             for reference in self.references.getReferencesTo(text):
                 call = self.call_after(reference.getFromAddress())
-                if call and self._value(call, "R8") == text:
+                if call and self._value(call, self.name_place) == text:
                     reached[self.target(call)].add(name)
         if not reached:
             self.problem = "no call passes a module name. The loader was not found; was the program analyzed?"
@@ -76,19 +71,19 @@ class Loader:
         return True
 
     def _read_call(self, call):
-        text = self._value(call, "R8")
+        text = self._value(call, self.name_place)
         name = self.string_at(text) if text else None
         if name is None:
             self.unnamed.append(call.getAddress())
         else:
             self.calls[name].append(call)
-            self.tables[name].add(self._value(call, "RDX"))
+            self.tables[name].add(self._value(call, self.table_place))
 
     def _strings(self, names):
         """Addresses where one of the names is a complete C string, outside the blob."""
         start = self.result["blob"]["file_offset"]
         end = start + self.result["blob"]["size"]
-        for name, offset in c_strings(self.data, names):
+        for name, offset in find_names(self.data, names, endings=self.result["file"]["format"] != "PE"):
             self.monitor.checkCancelled()
             if not start <= offset < end:
                 for address in self.memory.locateAddressesForFileOffset(offset):

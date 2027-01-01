@@ -1,10 +1,10 @@
 # nuitka-ghidra
 
-Makes Windows programs that were compiled with Nuitka readable in Ghidra: it decodes their constants
+Makes programs that were compiled with Nuitka readable in Ghidra: it decodes their constants
 and gives constants, functions and modules their Python names back.
 
-In HTTPie it named 99% of the functions that have code of their own, with no wrong name. Windows x64, Nuitka
-2.8.10 and 4.4.4. [All results](#measured)
+In HTTPie for Windows it named 99% of the functions that have code of their own, with no wrong name. It reads programs
+for Windows (x64), Linux and macOS (x64 and ARM64), made with Nuitka 2.8.10 or 4.4.4. [All results](#measured)
 
 **Before**, Ghidra alone:
 
@@ -56,6 +56,7 @@ Then:
 
 1. Download `nuitka-ghidra-0.1.2.zip` from [Releases](https://github.com/intx5/nuitka-ghidra/releases) and
    unpack it anywhere. Keep its folders `core` and `ghidra` next to each other.
+   Version 0.1.2 is for Windows programs only. For Linux and macOS programs, download this repository instead.
 2. Start Ghidra with `support/pyghidraRun` (Windows: `support\pyghidraRun.bat`), from another folder than
    the one you unpacked.
 3. Open the Script Manager, click **Manage Script Directories** and add the unpacked folder `ghidra`.
@@ -87,7 +88,8 @@ cd core && python -m nuitka_constants program.exe -o constants.json
 
 ## Onefile programs
 
-A onefile program is a small loader with the real program packed inside. Extract it first, without running it:
+A onefile program is a small loader with the real program packed inside. This tool can extract those for Windows. Do that
+first. It does not run the program:
 
 ```bash
 cd core && python -m nuitka_constants.onefile program.exe -o NEW_FOLDER
@@ -115,21 +117,34 @@ build, and the constants with the files that Nuitka itself wrote.
 | The same, Nuitka 4.4.4 | 332 of 340 | 3,311 of 3,311 | 0 |
 | HTTPie 3.2.4, MSVC, Nuitka 2.8.10 | 1,951 of 1,971 | 26,791 of 26,791 | 0 |
 | HTTPie 3.2.4, MSVC, Nuitka 4.4.4 | 1,952 of 1,972 | 24,321 of 24,321 | 0 |
+| 8 small samples, Linux x86-64, both versions | 340 of 345 | 9,052 of 9,052 | 0 |
+| 8 small samples, Linux ARM64, both versions | 343 of 345 | 9,052 of 9,052 | 0 |
+| 8 small samples, macOS x86-64, both versions | 345 of 345 | 9,052 of 9,052 | 0 |
+| 8 small samples, macOS ARM64, both versions | 345 of 345 | 9,052 of 9,052 | 0 |
+| HTTPie 3.2.4, Linux x86-64, Nuitka 4.4.4 | 3,160 of 3,160 | 62,331 of 62,331 | 0 |
 
 "Functions" are functions, methods, generators, coroutines and module starts that have code of their
-own. Almost all missing ones share their code or the call that creates them with another function, so no
-single name would be right.
+own. Almost all missing ones in Windows programs share their code or the call that creates them with another function,
+so no single name would be right. The seven missing ones for Linux are generator expressions.
 
-- 184 damaged programs caused no crash, no wrong address and no wrong name marked `CONFIRMED`.
+- 184 damaged Windows programs and 960 damaged programs for Linux and macOS caused no crash, no wrong address and no
+  wrong name marked `CONFIRMED`.
 - 7 ordinary programs that were not made with Nuitka stayed exactly as they were.
-- HTTPie (18 MB) took Ghidra 4.5 minutes to analyze, and the script 20 to 36 seconds.
+- HTTPie for Windows (18 MB) took Ghidra 4.5 minutes to analyze, and the script 20 to 36 seconds. HTTPie for Linux
+  (41 MB, more modules) took Ghidra 17 minutes, and the script 80 seconds.
 
 [ghidra/README.md](ghidra/README.md#measured) has the numbers by kind and how they were made.
 
 ### What these numbers do not show
 
-- **HTTPie was built incomplete.** pip, setuptools and the lexers of Pygments were left out to shorten
-  the build.
+- **HTTPie was built incomplete.** For Windows, pip, setuptools and the lexers of Pygments were left out to shorten
+  the build. The Linux build has the lexers, and more than half of its modules are such lexers.
+- **The rules for Linux and macOS were corrected after the first results of the samples that were kept back.** The
+  first results had two wrong names and missed many functions of two programs. So the small samples are no independent
+  test. HTTPie for Linux x86-64 is one for the names, but the script was too slow for it at first and was made faster.
+  For ARM64 and macOS there is no large sample and no independent one.
+- **The macOS programs were made on Linux** with clang and LLVM's linker, not with Apple's tools. Programs made on a
+  real Mac were not tried.
 - **The rules for MinGW64 rest on three small samples.** The third, the only one with coroutines, showed serious gaps
   at first: 3 of 30 functions got a name with Nuitka 2.8.10, and the script stopped with an error with 4.4.4. The
   rules were corrected on these two programs, so their numbers above are no independent test.
@@ -168,8 +183,9 @@ that matter.
 |---|---|---|
 | Nuitka | 2.8.10 and 4.4.4 | Commercial. Other versions may work but were not measured in Ghidra |
 | Python in the program | 3.11, 3.12 and 3.13 | Other versions were not tried |
-| Program | Windows PE, x86-64, standalone | Linux, macOS, ARM, 32 bit, compiled modules (`.pyd`) |
-| Compiler | MSVC, MinGW64 | ClangCL was not tested |
+| Program | standalone, for Windows (x86-64), Linux and macOS (x86-64 and ARM64) | Windows on ARM64, 32 bit, universal macOS files, compiled modules (`.pyd`, `.so`) |
+| Onefile | Windows | Linux and macOS |
+| Compiler | MSVC and MinGW64 on Windows, GCC on Linux, clang on macOS | ClangCL, and clang on Linux, were not tested. Neither were Apple's own tools |
 | Ghidra | 12.2 with PyGhidra | Ghidra without PyGhidra |
 
 The tests without Ghidra pass with Python 3.9 to 3.14. The Python that runs this tool does not have to

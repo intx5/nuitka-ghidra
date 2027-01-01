@@ -15,6 +15,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(ROOT / "core"), str(ROOT / "ghidra"), str(ROOT / "tests" / "tools")]
 
 import consttruth  # noqa: E402
+import artifact  # noqa: E402
 import ghidra_env  # noqa: E402
 import slot_truth  # noqa: E402
 
@@ -35,7 +36,7 @@ def our_labels(program):
 
 def measure(folder, projects):
     from nuitka_labels.program import make_plan, write_plan
-    exe = next((folder / "test").glob("*.exe"))
+    exe = artifact.test_file(folder)
     named = projects / folder.name / f"{folder.name}.exe"
     if not named.exists():
         named.parent.mkdir(parents=True)
